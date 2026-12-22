@@ -8,6 +8,7 @@ struct ContentView: View {
             List {
                 statusSection
                 controlSection
+                tileSection
                 currentValuesSection
                 peakSection
             }
@@ -77,6 +78,35 @@ struct ContentView: View {
         }
     }
 
+    // MARK: Kachel
+
+    private var tileSection: some View {
+        @Bindable var manager = manager
+
+        return Section("CarPlay-Kachel") {
+            Picker("Layout", selection: $manager.displaySettings.tileLayout) {
+                ForEach(TileLayout.allCases) { layout in
+                    Text(layout.title).tag(layout)
+                }
+            }
+            Picker("Akzentfarbe", selection: $manager.displaySettings.accentTheme) {
+                ForEach(AccentTheme.allCases) { theme in
+                    Text(theme.title).tag(theme)
+                }
+            }
+            Picker("Druck", selection: $manager.displaySettings.pressureUnit) {
+                ForEach(PressureUnit.allCases) { unit in
+                    Text(unit.symbol).tag(unit)
+                }
+            }
+            Picker("Temperatur", selection: $manager.displaySettings.temperatureUnit) {
+                ForEach(TemperatureUnit.allCases) { unit in
+                    Text(unit.symbol).tag(unit)
+                }
+            }
+        }
+    }
+
     // MARK: Werte
 
     private var currentValuesSection: some View {
@@ -103,11 +133,14 @@ struct ContentView: View {
 
     private func currentText(for metric: TelemetryMetric) -> String {
         guard let current = manager.current else { return "–" }
-        return metric.formatted(current[metric])
+        return manager.displaySettings.formatted(current[metric], for: metric)
     }
 
     private func peakText(for metric: TelemetryMetric) -> String {
         guard let peak = manager.peaks[metric] else { return "–" }
-        return "\(metric.formattedValue(peak.minimum)) / \(metric.formatted(peak.maximum))"
+        let settings = manager.displaySettings
+        let minimum = settings.formattedValue(peak.minimum, for: metric)
+        let maximum = settings.formatted(peak.maximum, for: metric)
+        return "\(minimum) / \(maximum)"
     }
 }

@@ -20,6 +20,12 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
         var isSimulated: Bool
         var warningLevel: TelemetryWarningLevel
         var warningMessage: String
+
+        // Darstellung: reist im ContentState mit, damit keine App Group nötig ist.
+        var accentTheme: AccentTheme = .gtRed
+        var pressureUnit: PressureUnit = .bar
+        var temperatureUnit: TemperatureUnit = .celsius
+        var tileLayout: TileLayout = .grid4
     }
 
     /// Bleibt für die gesamte Laufzeit der Live Activity gleich.
@@ -31,7 +37,8 @@ extension CarTelemetryAttributes.ContentState {
         data: CarTelemetryData,
         peakBoostPressure: Double,
         connection: TelemetryConnection,
-        warning: TelemetryWarning
+        warning: TelemetryWarning,
+        settings: DisplaySettings = DisplaySettings()
     ) {
         self.init(
             boostPressure: data.boostPressure,
@@ -45,7 +52,21 @@ extension CarTelemetryAttributes.ContentState {
             isConnected: connection.isConnected,
             isSimulated: connection.isSimulated,
             warningLevel: warning.level,
-            warningMessage: warning.message
+            warningMessage: warning.message,
+            accentTheme: settings.accentTheme,
+            pressureUnit: settings.pressureUnit,
+            temperatureUnit: settings.temperatureUnit,
+            tileLayout: settings.tileLayout
+        )
+    }
+
+    /// Die mitgereisten Anzeige-Einstellungen, inklusive Umrechnung und Formatierung.
+    var displaySettings: DisplaySettings {
+        DisplaySettings(
+            accentTheme: accentTheme,
+            pressureUnit: pressureUnit,
+            temperatureUnit: temperatureUnit,
+            tileLayout: tileLayout
         )
     }
 }

@@ -189,6 +189,16 @@ final class TelemetryManager {
     private(set) var isLiveActivityActive = false
     private(set) var errorMessage: String?
 
+    /// Darstellungsoptionen. Änderungen werden gespeichert und sofort an die
+    /// Live Activity übertragen.
+    var displaySettings: DisplaySettings = TelemetryManager.loadDisplaySettings() {
+        didSet {
+            guard displaySettings != oldValue else { return }
+            saveDisplaySettings()
+            updateLiveActivity(force: true)
+        }
+    }
+
     // Datenverarbeitung
     @ObservationIgnored private var smoother = TelemetrySmoother()
     @ObservationIgnored private var warningEvaluator = WarningEvaluator()
@@ -200,12 +210,31 @@ final class TelemetryManager {
     @ObservationIgnored private var activityUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var lastActivityUpdate: ContinuousClock.Instant?
 
+    private nonisolated static let displaySettingsKey = "displaySettings"
     private static let activityUpdateInterval: Duration = .milliseconds(1_500)
     /// Ohne neues Update gilt die Live Activity nach dieser Zeit als veraltet.
     private static let activityStaleInterval: TimeInterval = 15
 
     init() {
         adoptExistingActivities()
+    }
+
+    // MARK: Einstellungen
+
+    /// Nutzt die normalen UserDefaults der App, keine App Group.
+    private nonisolated static func loadDisplaySettings() -> DisplaySettings {
+        guard
+            let data = UserDefaults.standard.data(forKey: displaySettingsKey),
+            let settings = try? JSONDecoder().decode(DisplaySettings.self, from: data)
+        else {
+            return DisplaySettings()
+        }
+        return settings
+    }
+
+    private func saveDisplaySettings() {
+        guard let data = try? JSONEncoder().encode(displaySettings) else { return }
+        UserDefaults.standard.set(data, forKey: Self.displaySettingsKey)
     }
 
     // MARK: Datenquelle
@@ -363,7 +392,8 @@ final class TelemetryManager {
             data: data,
             peakBoostPressure: peaks[.boostPressure]?.maximum ?? data.boostPressure,
             connection: connection,
-            warning: warning
+            warning: warning,
+            settings: displaySettings
         )
         return ActivityContent(
             state: state,
