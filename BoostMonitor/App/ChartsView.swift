@@ -5,37 +5,16 @@ struct ChartsView: View {
     @Environment(TelemetryManager.self) private var manager
 
     var body: some View {
-        let settings = manager.displaySettings
+        let config = manager.config
         let samples = manager.history.samples
-        let accent = settings.accentTheme.color
 
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
-                    HistoryChart(
-                        title: "Ladedruck",
-                        unit: settings.unitSymbol(for: .boostPressure),
-                        points: points(samples) { settings.converted($0.boostPressure, for: .boostPressure) },
-                        currentText: samples.last.map {
-                            settings.formattedValue($0.boostPressure, for: .boostPressure)
-                        } ?? "––",
-                        warningValue: settings.converted(WarningLimits.boostCaution, for: .boostPressure),
-                        baseRange: settings.converted(-1, for: .boostPressure)
-                            ... settings.converted(2, for: .boostPressure),
-                        color: accent
-                    )
-                    HistoryChart(
-                        title: "Öltemperatur",
-                        unit: settings.unitSymbol(for: .oilTemperature),
-                        points: points(samples) { settings.converted($0.oilTemperature, for: .oilTemperature) },
-                        currentText: samples.last.map {
-                            settings.formattedValue($0.oilTemperature, for: .oilTemperature)
-                        } ?? "––",
-                        warningValue: settings.converted(manager.thresholds.oilTemperature, for: .oilTemperature),
-                        baseRange: settings.converted(0, for: .oilTemperature)
-                            ... settings.converted(150, for: .oilTemperature),
-                        color: Theme.Colors.statusCaution
-                    )
+                LazyVStack(spacing: 14) {
+                    metricSelector
+                    ForEach(config.visibleChartMetrics) { metric in
+                        chart(for: metric, samples: samples)
+                    }
                 }
                 .padding(12)
             }
@@ -45,14 +24,76 @@ struct ChartsView: View {
         }
     }
 
-    /// Zeitachse relativ zum neuesten Messpunkt: -60 s bis 0 s.
-    private func points(
-        _ samples: [TelemetryHistorySample],
-        value: (TelemetryHistorySample) -> Double
-    ) -> [ChartPoint] {
-        guard let newest = samples.last?.timestamp else { return [] }
-        return samples.map {
-            ChartPoint(seconds: $0.timestamp.timeIntervalSince(newest), value: value($0))
+    /// Antippbare Marken, welche der aktiven Werte gezeichnet werden.
+    private var metricSelector: some View {
+        let selected = manager.config.visibleChartMetrics
+        let accent = manager.config.accentTheme.color
+
+        return ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(manager.config.visibleMetrics) { metric in
+                    let isOn = selected.contains(metric)
+                    Button {
+                        manager.config.toggleChartMetric(metric)
+                    } label: {
+                        Label(metric.title, systemImage: metric.symbolName)
+                            .dashFont(13)
+                            .foregroundStyle(isOn ? Color.black : Theme.Colors.textPrimary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isOn ? accent : Theme.Colors.card, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isOn ? .isSelected : [])
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func chart(for metric: TelemetryMetric, samples: [TelemetryHistorySample]) -> some View {
+        let settings = manager.displaySettings
+        let scale = settings.scale(for: metric)
+        // Zeitachse relativ zum neuesten Messpunkt: -60 s bis 0 s.
+        let newest = samples.last?.timestamp ?? Date()
+        let points = samples.map {
+            ChartPoint(
+                seconds: $0.timestamp.timeIntervalSince(newest),
+                value: settings.converted($0.data[metric], for: metric)
+            )
+        }
+
+        return HistoryChart(
+            title: metric.title,
+            unit: settings.unitSymbol(for: metric),
+            points: points,
+            currentText: samples.last.map { settings.formattedValue($0.data[metric], for: metric) } ?? "––",
+            warningValue: warningValue(for: metric).map { settings.converted($0, for: metric) },
+            baseRange: scale.minimum...scale.maximum,
+            color: color(for: metric),
+            cardStyle: manager.config.cardStyle
+        )
+    }
+
+    /// Feste Warnschwelle in der Basiseinheit. Beim Öldruck hängt sie an der
+    /// Drehzahl, deshalb gibt es dort keine Linie.
+    private func warningValue(for metric: TelemetryMetric) -> Double? {
+        switch metric {
+        case .boost: return WarningLimits.boostCaution
+        case .oilPressure: return nil
+        case .oilTemp: return manager.thresholds.oilTemperature
+        case .coolantTemp: return manager.thresholds.coolantTemperature
+        case .rpm: return WarningLimits.rpmCaution
+        case .intakeTemp: return WarningLimits.intakeCaution
+        case .voltage: return WarningLimits.voltageLowCaution
+        }
+    }
+
+    private func color(for metric: TelemetryMetric) -> Color {
+        switch metric.spec.kind {
+        case .pressure: return manager.config.accentTheme.color
+        case .temperature: return Theme.Colors.statusCaution
+        case .plain: return Theme.Colors.statusNormal
         }
     }
 }
@@ -65,19 +106,26 @@ private struct ChartPoint: Identifiable {
 }
 
 private struct HistoryChart: View {
+    @Environment(\.typography) private var typography
+
     let title: String
     let unit: String
     let points: [ChartPoint]
     let currentText: String
-    let warningValue: Double
+    let warningValue: Double?
     let baseRange: ClosedRange<Double>
     let color: Color
+    let cardStyle: CardSurfaceStyle
 
     /// Die Achse wächst mit, falls Werte außerhalb des Grundbereichs liegen.
     private var range: ClosedRange<Double> {
         let values = points.map(\.value)
         let lower = min(baseRange.lowerBound, values.min() ?? baseRange.lowerBound)
-        let upper = max(baseRange.upperBound, values.max() ?? baseRange.upperBound, warningValue)
+        let upper = max(
+            baseRange.upperBound,
+            values.max() ?? baseRange.upperBound,
+            warningValue ?? baseRange.upperBound
+        )
         return lower...upper
     }
 
@@ -85,24 +133,26 @@ private struct HistoryChart: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title.uppercased())
-                    .font(.system(size: 13, weight: .heavy))
+                    .dashFont(13)
                     .foregroundStyle(color)
                 Spacer()
                 Text(currentText)
-                    .font(.system(size: 30, weight: .heavy, design: .rounded))
+                    .dashFont(30, .value)
                     .monospacedDigit()
                     .foregroundStyle(Theme.Colors.textPrimary)
                 Text(unit)
-                    .font(.system(size: 14, weight: .bold))
+                    .dashFont(14)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
 
             chart
                 .frame(height: 220)
                 .overlay {
                     if points.isEmpty {
                         Text("Noch keine Daten – starte die Simulation im Dashboard.")
-                            .font(.system(size: 13, weight: .semibold))
+                            .dashFont(13)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(Theme.Colors.textSecondary)
                             .padding(.horizontal, 30)
@@ -110,7 +160,7 @@ private struct HistoryChart: View {
                 }
         }
         .padding(12)
-        .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: Theme.Border.tileCornerRadius, style: .continuous))
+        .cardSurface(cardStyle)
     }
 
     private var chart: some View {
@@ -137,14 +187,16 @@ private struct HistoryChart: View {
                 .lineStyle(StrokeStyle(lineWidth: 2.5))
             }
 
-            RuleMark(y: .value("Warnschwelle", warningValue))
-                .foregroundStyle(Theme.Colors.statusCritical)
-                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                .annotation(position: .bottom, alignment: .leading) {
-                    Text("Warnschwelle")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(Theme.Colors.statusCritical)
-                }
+            if let warningValue {
+                RuleMark(y: .value("Warnschwelle", warningValue))
+                    .foregroundStyle(Theme.Colors.statusCritical)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .annotation(position: .bottom, alignment: .leading) {
+                        Text("Warnschwelle")
+                            .font(typography.font(10))
+                            .foregroundStyle(Theme.Colors.statusCritical)
+                    }
+            }
         }
         .chartXScale(domain: -TelemetryHistory.duration...0)
         .chartYScale(domain: yRange)
@@ -154,12 +206,23 @@ private struct HistoryChart: View {
                 AxisValueLabel(anchor: value.index == 4 ? .topTrailing : .top) {
                     if let seconds = value.as(Double.self) {
                         Text("\(Int(seconds)) s")
+                            .font(typography.font(10))
                     }
                 }
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading)
+            AxisMarks(position: .leading) { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let number = value.as(Double.self) {
+                        Text(number.formatted(
+                            .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "de_DE"))
+                        ))
+                        .font(typography.font(10))
+                    }
+                }
+            }
         }
     }
 }

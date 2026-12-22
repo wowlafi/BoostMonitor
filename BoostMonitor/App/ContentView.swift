@@ -18,7 +18,11 @@ struct ContentView: View {
                 SettingsView()
             }
         }
-        .tint(manager.displaySettings.accentTheme.color)
+        .tint(manager.config.accentTheme.color)
+        .environment(\.typography, manager.config.typography)
+        // Erfasst auch System-Elemente wie Picker, Buttons und Listenzeilen.
+        .fontDesign(manager.config.fontStyle.design)
+        .fontWidth(manager.config.fontStyle.width)
         .onChange(of: keepDisplayAwake, initial: true) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }

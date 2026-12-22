@@ -1,28 +1,9 @@
 import SwiftUI
 
-// MARK: - Schaltblitz-Quelle
-
-/// Größe, an die die LED-Leiste gekoppelt ist.
-enum ShiftLightSource: String, CaseIterable, Identifiable, Sendable {
-    case engineRPM
-    case boostPressure
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .engineRPM: return "Drehzahl"
-        case .boostPressure: return "Ladedruck"
-        }
-    }
-}
-
 // MARK: - Dashboard
 
 struct DashboardView: View {
     @Environment(TelemetryManager.self) private var manager
-    @AppStorage(SettingsKey.shiftLightSource) private var shiftLightSource = ShiftLightSource.engineRPM
-    @AppStorage(SettingsKey.shiftPointRPM) private var shiftPointRPM = 6_200.0
 
     /// Ladedruck in bar, ab dem die Leiste blinkt.
     private let boostShiftPoint = 1.35
@@ -41,13 +22,19 @@ struct DashboardView: View {
         .background(Theme.Colors.background.ignoresSafeArea())
     }
 
-    /// Messwerte nur, solange wirklich Daten ankommen.
-    private var live: CarTelemetryData? {
-        manager.isRunning && manager.connection.isConnected ? manager.current : nil
+    private var config: DashboardConfig { manager.config }
+    private var settings: DisplaySettings { manager.displaySettings }
+    private var accent: Color { manager.config.accentTheme.color }
+
+    /// Alle sichtbaren Werte, die nicht in einem großen Instrument stehen.
+    private func remainingMetrics(excluding used: [TelemetryMetric]) -> [TelemetryMetric] {
+        config.visibleMetrics.filter { !used.contains($0) }
     }
 
-    private var settings: DisplaySettings { manager.displaySettings }
-    private var accent: Color { manager.displaySettings.accentTheme.color }
+    /// Werte der großen Instrumente im klassischen Layout.
+    private var classicSlots: [TelemetryMetric] {
+        [config.slot1] + (config.slot2.map { [$0] } ?? [])
+    }
 
     // MARK: Hochformat
 
@@ -57,22 +44,8 @@ struct DashboardView: View {
                 shiftLight
                 header
                 messages
-                WarmUpBadge(
-                    oilTemperature: live?.oilTemperature,
-                    target: manager.thresholds.warmOilTemperature,
-                    settings: settings
-                )
-                HStack(spacing: 10) {
-                    boostGauge
-                    oilPressureGauge
-                }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
-                    tile(.oilTemperature)
-                    tile(.coolantTemperature)
-                    tile(.intakeAirTemperature)
-                    tile(.batteryVoltage)
-                }
-                tile(.engineRPM)
+                warmUpBadge
+                portraitContent
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -85,54 +58,226 @@ struct DashboardView: View {
         }
     }
 
+    @ViewBuilder
+    private var portraitContent: some View {
+        switch config.layout {
+        case .classic:
+            HStack(alignment: .top, spacing: 10) {
+                ForEach(classicSlots) { metric in
+                    instrument(metric)
+                }
+            }
+            .frame(maxWidth: classicSlots.count == 1 ? 300 : .infinity)
+            tileGrid(remainingMetrics(excluding: classicSlots), columns: 2, valueSize: 34)
+        case .singleFocus:
+            instrument(config.slot1)
+            smallTileGrid(remainingMetrics(excluding: [config.slot1]), columns: 3)
+        case .digitalGrid:
+            tileGrid(config.visibleMetrics, columns: 2, valueSize: 40, fillsLastRow: false)
+        case .compactList:
+            VStack(spacing: 8) {
+                ForEach(config.visibleMetrics) { metric in
+                    row(metric)
+                }
+            }
+        }
+    }
+
     // MARK: Querformat
 
     private var landscapeLayout: some View {
         VStack(spacing: 6) {
             shiftLight
             messages
-            HStack(spacing: 16) {
-                boostGauge
-                VStack(spacing: 8) {
-                    WarmUpBadge(
-                        oilTemperature: live?.oilTemperature,
-                        target: manager.thresholds.warmOilTemperature,
-                        settings: settings
-                    )
-                    compactValue(.oilTemperature)
-                    compactValue(.coolantTemperature)
-                    compactValue(.intakeAirTemperature)
-                    compactValue(.engineRPM)
-                    compactValue(.batteryVoltage)
-                    controls(compact: true)
-                }
-                .frame(width: 230)
-                oilPressureGauge
-            }
-            .frame(maxHeight: .infinity)
+            landscapeContent
+                .frame(maxHeight: .infinity)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }
 
+    @ViewBuilder
+    private var landscapeContent: some View {
+        switch config.layout {
+        case .classic:
+            HStack(spacing: 16) {
+                instrument(config.slot1)
+                sideColumn(remainingMetrics(excluding: classicSlots))
+                    .frame(width: 230)
+                if let second = config.slot2 {
+                    instrument(second)
+                }
+            }
+        case .singleFocus:
+            HStack(spacing: 16) {
+                instrument(config.slot1)
+                    .frame(maxWidth: .infinity)
+                sideColumn(remainingMetrics(excluding: [config.slot1]))
+                    .frame(width: 300)
+            }
+        case .digitalGrid:
+            VStack(spacing: 6) {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        warmUpBadge
+                        tileGrid(config.visibleMetrics, columns: 4, valueSize: 34, fillsLastRow: false)
+                    }
+                }
+                controls(compact: true)
+            }
+        case .compactList:
+            VStack(spacing: 6) {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        warmUpBadge
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                            ForEach(config.visibleMetrics) { metric in
+                                row(metric)
+                            }
+                        }
+                    }
+                }
+                controls(compact: true)
+            }
+        }
+    }
+
+    private func sideColumn(_ metrics: [TelemetryMetric]) -> some View {
+        VStack(spacing: 6) {
+            warmUpBadge
+            ForEach(metrics) { metric in
+                compactValue(metric)
+            }
+            Spacer(minLength: 0)
+            controls(compact: true)
+        }
+    }
+
+    // MARK: Bausteine
+
+    private func instrument(_ metric: TelemetryMetric) -> some View {
+        InstrumentView(
+            reading: manager.reading(for: metric),
+            style: config.gaugeStyle,
+            cardStyle: config.cardStyle,
+            accent: accent,
+            showPeak: config.showPeaks
+        )
+    }
+
+    private func row(_ metric: TelemetryMetric) -> some View {
+        MetricRow(
+            reading: manager.reading(for: metric),
+            cardStyle: config.cardStyle,
+            accent: accent,
+            showPeak: config.showPeaks
+        )
+    }
+
+    private func chunked(_ metrics: [TelemetryMetric], into size: Int) -> [[TelemetryMetric]] {
+        stride(from: 0, to: metrics.count, by: size).map {
+            Array(metrics[$0..<min($0 + size, metrics.count)])
+        }
+    }
+
+    /// Kartenraster. Mit `fillsLastRow` füllt eine angebrochene letzte Zeile die
+    /// ganze Breite, sonst bleiben alle Karten gleich groß.
+    private func tileGrid(
+        _ metrics: [TelemetryMetric],
+        columns: Int,
+        valueSize: CGFloat,
+        fillsLastRow: Bool = true
+    ) -> some View {
+        VStack(spacing: 10) {
+            ForEach(chunked(metrics, into: columns), id: \.self) { line in
+                HStack(spacing: 10) {
+                    ForEach(line) { metric in
+                        MetricTile(
+                            reading: manager.reading(for: metric),
+                            cardStyle: config.cardStyle,
+                            accent: accent,
+                            showPeak: config.showPeaks,
+                            valueSize: valueSize
+                        )
+                    }
+                    if !fillsLastRow {
+                        ForEach(line.count..<columns, id: \.self) { _ in
+                            Color.clear
+                                .frame(maxWidth: .infinity, maxHeight: 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func smallTileGrid(_ metrics: [TelemetryMetric], columns: Int) -> some View {
+        VStack(spacing: 8) {
+            ForEach(chunked(metrics, into: columns), id: \.self) { line in
+                HStack(spacing: 8) {
+                    ForEach(line) { metric in
+                        SmallMetricTile(
+                            reading: manager.reading(for: metric),
+                            cardStyle: config.cardStyle,
+                            accent: accent
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func compactValue(_ metric: TelemetryMetric) -> some View {
+        let reading = manager.reading(for: metric)
+
+        return HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(metric.title)
+                .dashFont(12)
+                .foregroundStyle(Theme.Colors.textSecondary)
+            Spacer(minLength: 4)
+            Text(reading.valueText)
+                .dashFont(20, .value)
+                .monospacedDigit()
+                .foregroundStyle(reading.valueColor)
+            Text(reading.unit)
+                .dashFont(11)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .frame(width: 30, alignment: .leading)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.5)
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var warmUpBadge: some View {
+        if config.showWarmUpBadge {
+            WarmUpBadge(
+                oilTemperature: manager.liveData?.oilTemperature,
+                target: manager.thresholds.warmOilTemperature,
+                settings: settings
+            )
+        }
+    }
+
     // MARK: Kopfbereich
 
+    @ViewBuilder
     private var shiftLight: some View {
-        let value: Double?
-        let start: Double
-        let limit: Double
-        switch shiftLightSource {
-        case .engineRPM:
-            value = live?.engineRPM
-            start = shiftPointRPM * 0.5
-            limit = shiftPointRPM
-        case .boostPressure:
-            value = live?.boostPressure
-            start = 0
-            limit = boostShiftPoint
+        if config.showShiftLight {
+            ShiftLightBar(fraction: shiftFraction)
         }
-        let fraction = value.map { ($0 - start) / (limit - start) } ?? 0
-        return ShiftLightBar(fraction: fraction)
+    }
+
+    private var shiftFraction: Double {
+        guard let live = manager.liveData else { return 0 }
+        switch config.shiftLightSource {
+        case .engineRPM:
+            let start = config.shiftPointRPM * 0.5
+            return (live.engineRPM - start) / (config.shiftPointRPM - start)
+        case .boostPressure:
+            return live.boostPressure / boostShiftPoint
+        }
     }
 
     private var header: some View {
@@ -149,18 +294,20 @@ struct DashboardView: View {
             )
             .foregroundStyle(manager.isLiveActivityActive ? accent : Theme.Colors.textInactive)
         }
-        .font(.system(size: 13, weight: .semibold))
+        .dashFont(13)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
     }
 
     @ViewBuilder
     private var messages: some View {
         if manager.warning.level != .normal {
             Label(manager.warning.message, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 16, weight: .heavy))
+                .dashFont(16, .value)
                 .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(manager.warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         if let errorMessage = manager.errorMessage {
             Button {
@@ -172,151 +319,13 @@ struct DashboardView: View {
                     Spacer(minLength: 8)
                     Image(systemName: "xmark.circle.fill")
                 }
-                .font(.system(size: 13, weight: .semibold))
+                .dashFont(13)
                 .foregroundStyle(Theme.Colors.statusCritical)
                 .padding(8)
-                .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .cardSurface(config.cardStyle, cornerRadius: 10)
             }
             .buttonStyle(.plain)
         }
-    }
-
-    private var warningColor: Color {
-        manager.warning.level == .critical ? Theme.Colors.statusCritical : Theme.Colors.statusCaution
-    }
-
-    // MARK: Rundinstrumente
-
-    private var boostGauge: some View {
-        let scale: GaugeScale
-        switch settings.pressureUnit {
-        case .bar: scale = GaugeScale(minimum: -1, maximum: 2, majorStep: 0.5, minorDivisions: 5)
-        case .psi: scale = GaugeScale(minimum: -15, maximum: 30, majorStep: 5, minorDivisions: 5)
-        }
-        let caution = settings.converted(WarningLimits.boostCaution, for: .boostPressure)
-        let critical = settings.converted(WarningLimits.boostCritical, for: .boostPressure)
-
-        return gauge(
-            .boostPressure,
-            scale: scale,
-            zones: [
-                GaugeZone(from: caution, to: critical, color: Theme.Colors.statusCaution),
-                GaugeZone(from: critical, to: scale.maximum, color: Theme.Colors.statusCritical)
-            ]
-        )
-    }
-
-    private var oilPressureGauge: some View {
-        let scale: GaugeScale
-        switch settings.pressureUnit {
-        case .bar: scale = GaugeScale(minimum: 0, maximum: 7, majorStep: 1, minorDivisions: 5)
-        case .psi: scale = GaugeScale(minimum: 0, maximum: 100, majorStep: 20, minorDivisions: 4)
-        }
-        // Der Warnbogen wandert mit der Drehzahl, genau wie die Warnregel.
-        let rpm = max(live?.engineRPM ?? 850, 850)
-        let minimum = WarningLimits.minimumOilPressure(rpm: rpm)
-        let critical = settings.converted(minimum, for: .oilPressure)
-        let caution = settings.converted(minimum + WarningLimits.oilPressureMargin, for: .oilPressure)
-
-        return gauge(
-            .oilPressure,
-            scale: scale,
-            zones: [
-                GaugeZone(from: scale.minimum, to: critical, color: Theme.Colors.statusCritical),
-                GaugeZone(from: critical, to: caution, color: Theme.Colors.statusCaution)
-            ]
-        )
-    }
-
-    private func gauge(_ metric: TelemetryMetric, scale: GaugeScale, zones: [GaugeZone]) -> some View {
-        let value = live?[metric]
-        let peak = manager.peaks[metric]?.maximum
-
-        return RoundGauge(
-            title: metric.title.uppercased(),
-            unit: settings.unitSymbol(for: metric),
-            valueText: value.map { settings.formattedValue($0, for: metric) } ?? "––",
-            peakText: peak.map { settings.formattedValue($0, for: metric) } ?? "––",
-            value: value.map { settings.converted($0, for: metric) },
-            peak: peak.map { settings.converted($0, for: metric) },
-            scale: scale,
-            zones: zones,
-            accent: accent,
-            valueColor: isWarned(metric) ? warningColor : Theme.Colors.textPrimary
-        )
-    }
-
-    // MARK: Datenkacheln
-
-    private func isWarned(_ metric: TelemetryMetric) -> Bool {
-        manager.warning.level != .normal && manager.warning.message.hasPrefix(metric.title)
-    }
-
-    private func valueColor(_ metric: TelemetryMetric) -> Color {
-        guard live != nil else { return Theme.Colors.textInactive }
-        return isWarned(metric) ? warningColor : Theme.Colors.textPrimary
-    }
-
-    private func valueText(_ metric: TelemetryMetric) -> String {
-        live.map { settings.formattedValue($0[metric], for: metric) } ?? "––"
-    }
-
-    private func tile(_ metric: TelemetryMetric) -> some View {
-        let peak = manager.peaks[metric]
-
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(metric.title.uppercased())
-                .font(.system(size: 11, weight: .heavy))
-                .foregroundStyle(accent)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(valueText(metric))
-                    .font(.system(size: 34, weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(valueColor(metric))
-                Text(settings.unitSymbol(for: metric))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Theme.Colors.textSecondary)
-            }
-            HStack {
-                Text("Min \(peak.map { settings.formattedValue($0.minimum, for: metric) } ?? "––")")
-                Spacer(minLength: 4)
-                Text("Max \(peak.map { settings.formattedValue($0.maximum, for: metric) } ?? "––")")
-            }
-            .font(.system(size: 12, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(Theme.Colors.textSecondary)
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: Theme.Border.tileCornerRadius, style: .continuous))
-        .overlay {
-            if isWarned(metric) {
-                RoundedRectangle(cornerRadius: Theme.Border.tileCornerRadius, style: .continuous)
-                    .strokeBorder(warningColor, lineWidth: Theme.Border.warningBorderWidth)
-            }
-        }
-    }
-
-    private func compactValue(_ metric: TelemetryMetric) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(metric.title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.Colors.textSecondary)
-            Spacer(minLength: 4)
-            Text(valueText(metric))
-                .font(.system(size: 20, weight: .heavy, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(valueColor(metric))
-            Text(settings.unitSymbol(for: metric))
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(Theme.Colors.textSecondary)
-                .frame(width: 28, alignment: .leading)
-        }
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
-        .frame(maxHeight: .infinity)
     }
 
     // MARK: Steuerung
@@ -370,10 +379,10 @@ private struct ControlButton: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: systemImage)
-                    .font(.system(size: compact ? 16 : 18, weight: .bold))
+                    .dashFont(compact ? 16 : 18)
                 if !compact {
                     Text(title)
-                        .font(.system(size: 12, weight: .bold))
+                        .dashFont(12)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                 }
@@ -403,7 +412,7 @@ private struct WarmUpBadge: View {
             Text(text)
                 .monospacedDigit()
         }
-        .font(.system(size: 17, weight: .heavy, design: .rounded))
+        .dashFont(17, .value)
         .lineLimit(1)
         .minimumScaleFactor(0.6)
         .foregroundStyle(color)
@@ -421,7 +430,7 @@ private struct WarmUpBadge: View {
 
     private var text: String {
         guard let oilTemperature else { return "Keine Daten" }
-        let formatted = settings.formatted(oilTemperature, for: .oilTemperature)
+        let formatted = settings.formatted(oilTemperature, for: .oilTemp)
         return isWarm ? "Frei – Öl \(formatted)" : "Warmfahren – Öl \(formatted)"
     }
 
@@ -475,233 +484,5 @@ private struct ShiftLightBar: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Rundinstrument
-
-/// Skala eines Instruments in der angezeigten Einheit.
-private struct GaugeScale: Sendable {
-    let minimum: Double
-    let maximum: Double
-    let majorStep: Double
-    let minorDivisions: Int
-
-    /// Der Zeigerbogen beginnt unten links und überstreicht 270 Grad.
-    static let startDegrees = 135.0
-    static let sweepDegrees = 270.0
-
-    func fraction(_ value: Double) -> Double {
-        min(max((value - minimum) / (maximum - minimum), 0), 1)
-    }
-
-    static func angle(_ fraction: Double) -> Angle {
-        .degrees(startDegrees + sweepDegrees * fraction)
-    }
-}
-
-private struct GaugeZone: Sendable {
-    let from: Double
-    let to: Double
-    let color: Color
-}
-
-private func gaugePoint(center: CGPoint, radius: CGFloat, angle: Angle) -> CGPoint {
-    CGPoint(
-        x: center.x + radius * CGFloat(cos(angle.radians)),
-        y: center.y + radius * CGFloat(sin(angle.radians))
-    )
-}
-
-private struct RoundGauge: View {
-    let title: String
-    let unit: String
-    let valueText: String
-    let peakText: String
-    let value: Double?
-    let peak: Double?
-    let scale: GaugeScale
-    let zones: [GaugeZone]
-    let accent: Color
-    let valueColor: Color
-
-    var body: some View {
-        GeometryReader { proxy in
-            let size = min(proxy.size.width, proxy.size.height)
-
-            ZStack {
-                GaugeDial(scale: scale, zones: zones, accent: accent)
-
-                if let peak {
-                    PeakMarker(fraction: scale.fraction(peak))
-                        .fill(Theme.Colors.statusCaution)
-                        .animation(.easeOut(duration: 0.2), value: peak)
-                }
-
-                GaugeNeedle(fraction: scale.fraction(value ?? scale.minimum))
-                    .fill(accent)
-                    .shadow(color: accent.opacity(0.8), radius: 4)
-                    .animation(.easeOut(duration: 0.18), value: value)
-
-                Circle()
-                    .fill(Theme.Colors.card)
-                    .overlay(Circle().strokeBorder(accent, lineWidth: 2))
-                    .frame(width: size * 0.12, height: size * 0.12)
-
-                Text(title)
-                    .font(.system(size: size * 0.065, weight: .heavy))
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .offset(y: -size * 0.16)
-
-                Text(valueText)
-                    .font(.system(size: size * 0.17, weight: .black, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(valueColor)
-                    .offset(y: size * 0.22)
-
-                VStack(spacing: 0) {
-                    Text(unit)
-                        .foregroundStyle(accent)
-                    Text("Max \(peakText)")
-                        .monospacedDigit()
-                        .foregroundStyle(Theme.Colors.statusCaution)
-                }
-                .font(.system(size: size * 0.06, weight: .bold))
-                .offset(y: size * 0.37)
-            }
-            .lineLimit(1)
-            .frame(width: size, height: size)
-            .frame(width: proxy.size.width, height: proxy.size.height)
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title) \(valueText) \(unit), Maximum \(peakText)")
-    }
-}
-
-/// Unbewegliches Zifferblatt: Ring, Warnbögen, Teilstriche und Zahlen.
-private struct GaugeDial: View {
-    let scale: GaugeScale
-    let zones: [GaugeZone]
-    let accent: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width, size.height) / 2
-
-            let face = Path(ellipseIn: CGRect(
-                x: center.x - radius + 1,
-                y: center.y - radius + 1,
-                width: radius * 2 - 2,
-                height: radius * 2 - 2
-            ))
-            context.fill(face, with: .radialGradient(
-                Gradient(colors: [Theme.Colors.background, Theme.rgb(0x111114)]),
-                center: center,
-                startRadius: 0,
-                endRadius: radius
-            ))
-            context.stroke(face, with: .color(accent.opacity(0.45)), lineWidth: 1.5)
-
-            func arc(from start: Double, to end: Double) -> Path {
-                var path = Path()
-                path.addArc(
-                    center: center,
-                    radius: radius * 0.91,
-                    startAngle: GaugeScale.angle(start),
-                    endAngle: GaugeScale.angle(end),
-                    clockwise: false
-                )
-                return path
-            }
-
-            let arcWidth = radius * 0.07
-            context.stroke(arc(from: 0, to: 1), with: .color(Theme.rgb(0x2A2A2F)), lineWidth: arcWidth)
-            for zone in zones {
-                let start = scale.fraction(zone.from)
-                let end = scale.fraction(zone.to)
-                if end > start {
-                    context.stroke(arc(from: start, to: end), with: .color(zone.color), lineWidth: arcWidth)
-                }
-            }
-
-            let majorCount = max(Int(((scale.maximum - scale.minimum) / scale.majorStep).rounded()), 1)
-            let tickCount = majorCount * scale.minorDivisions
-            for index in 0...tickCount {
-                let isMajor = index % scale.minorDivisions == 0
-                let angle = GaugeScale.angle(Double(index) / Double(tickCount))
-                var tick = Path()
-                tick.move(to: gaugePoint(center: center, radius: radius * (isMajor ? 0.74 : 0.80), angle: angle))
-                tick.addLine(to: gaugePoint(center: center, radius: radius * 0.85, angle: angle))
-                context.stroke(
-                    tick,
-                    with: .color(isMajor ? Theme.Colors.textPrimary : Theme.Colors.textInactive),
-                    lineWidth: isMajor ? 2 : 1
-                )
-
-                if isMajor {
-                    let number = scale.minimum + Double(index / scale.minorDivisions) * scale.majorStep
-                    let label = number.formatted(
-                        .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "de_DE"))
-                    )
-                    context.draw(
-                        Text(label)
-                            .font(.system(size: radius * 0.11, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.Colors.textSecondary),
-                        at: gaugePoint(center: center, radius: radius * 0.62, angle: angle)
-                    )
-                }
-            }
-        }
-    }
-}
-
-/// Zeiger. Über `animatableData` gleitet er flüssig zum neuen Wert.
-private struct GaugeNeedle: Shape {
-    var fraction: Double
-
-    var animatableData: Double {
-        get { fraction }
-        set { fraction = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2
-        let angle = GaugeScale.angle(fraction)
-        let side = Angle.degrees(90)
-
-        var path = Path()
-        path.move(to: gaugePoint(center: center, radius: radius * 0.83, angle: angle))
-        path.addLine(to: gaugePoint(center: center, radius: radius * 0.04, angle: angle + side))
-        path.addLine(to: gaugePoint(center: center, radius: radius * 0.14, angle: angle + .degrees(180)))
-        path.addLine(to: gaugePoint(center: center, radius: radius * 0.04, angle: angle - side))
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// Schleppzeiger: Dreieck am Rand beim bisher höchsten Wert.
-private struct PeakMarker: Shape {
-    var fraction: Double
-
-    var animatableData: Double {
-        get { fraction }
-        set { fraction = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let radius = min(rect.width, rect.height) / 2
-        let angle = GaugeScale.angle(fraction)
-        let spread = Angle.degrees(4)
-
-        var path = Path()
-        path.move(to: gaugePoint(center: center, radius: radius * 0.80, angle: angle))
-        path.addLine(to: gaugePoint(center: center, radius: radius * 0.99, angle: angle + spread))
-        path.addLine(to: gaugePoint(center: center, radius: radius * 0.99, angle: angle - spread))
-        path.closeSubpath()
-        return path
     }
 }

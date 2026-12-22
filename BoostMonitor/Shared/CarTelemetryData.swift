@@ -1,68 +1,5 @@
 import Foundation
 
-// MARK: - Messgrößen
-
-/// Alle Messgrößen, die BoostMonitor kennt.
-enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    case boostPressure
-    case oilPressure
-    case oilTemperature
-    case coolantTemperature
-    case engineRPM
-    case intakeAirTemperature
-    case batteryVoltage
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .boostPressure: return "Ladedruck"
-        case .oilPressure: return "Öldruck"
-        case .oilTemperature: return "Öltemperatur"
-        case .coolantTemperature: return "Wassertemperatur"
-        case .engineRPM: return "Drehzahl"
-        case .intakeAirTemperature: return "Ansaugluft"
-        case .batteryVoltage: return "Batterie"
-        }
-    }
-
-    var unit: String {
-        switch self {
-        case .boostPressure, .oilPressure: return "bar"
-        case .oilTemperature, .coolantTemperature, .intakeAirTemperature: return "°C"
-        case .engineRPM: return "rpm"
-        case .batteryVoltage: return "V"
-        }
-    }
-
-    /// Anzahl der Nachkommastellen in der Anzeige.
-    var fractionDigits: Int {
-        switch self {
-        case .boostPressure: return 2
-        case .oilPressure, .batteryVoltage: return 1
-        case .oilTemperature, .coolantTemperature, .engineRPM, .intakeAirTemperature: return 0
-        }
-    }
-
-    /// Zahlenwert ohne Einheit, zum Beispiel "1,25".
-    func formattedValue(_ value: Double) -> String {
-        // Verhindert die Anzeige "-0,00" bei Werten knapp unter null.
-        let scale = pow(10.0, Double(fractionDigits))
-        let rounded = (value * scale).rounded() / scale
-        let cleaned = rounded == 0 ? 0 : rounded
-        return String(
-            format: "%.\(fractionDigits)f",
-            locale: Locale(identifier: "de_DE"),
-            cleaned
-        )
-    }
-
-    /// Zahlenwert mit Einheit, zum Beispiel "1,25 bar".
-    func formatted(_ value: Double) -> String {
-        "\(formattedValue(value)) \(unit)"
-    }
-}
-
 // MARK: - Messdatensatz
 
 /// Ein vollständiger Satz Messwerte zu einem Zeitpunkt.
@@ -86,24 +23,24 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     subscript(metric: TelemetryMetric) -> Double {
         get {
             switch metric {
-            case .boostPressure: return boostPressure
+            case .boost: return boostPressure
             case .oilPressure: return oilPressure
-            case .oilTemperature: return oilTemperature
-            case .coolantTemperature: return coolantTemperature
-            case .engineRPM: return engineRPM
-            case .intakeAirTemperature: return intakeAirTemperature
-            case .batteryVoltage: return batteryVoltage
+            case .oilTemp: return oilTemperature
+            case .coolantTemp: return coolantTemperature
+            case .rpm: return engineRPM
+            case .intakeTemp: return intakeAirTemperature
+            case .voltage: return batteryVoltage
             }
         }
         set {
             switch metric {
-            case .boostPressure: boostPressure = newValue
+            case .boost: boostPressure = newValue
             case .oilPressure: oilPressure = newValue
-            case .oilTemperature: oilTemperature = newValue
-            case .coolantTemperature: coolantTemperature = newValue
-            case .engineRPM: engineRPM = newValue
-            case .intakeAirTemperature: intakeAirTemperature = newValue
-            case .batteryVoltage: batteryVoltage = newValue
+            case .oilTemp: oilTemperature = newValue
+            case .coolantTemp: coolantTemperature = newValue
+            case .rpm: engineRPM = newValue
+            case .intakeTemp: intakeAirTemperature = newValue
+            case .voltage: batteryVoltage = newValue
             }
         }
     }

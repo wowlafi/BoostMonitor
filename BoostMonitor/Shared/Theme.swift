@@ -68,6 +68,9 @@ enum AccentTheme: String, CaseIterable, Codable, Hashable, Identifiable, Sendabl
     case gtRed
     case oemBlue
     case neonGreen
+    case porscheAmber
+    case iceSilver
+    case violet
 
     var id: String { rawValue }
 
@@ -76,6 +79,9 @@ enum AccentTheme: String, CaseIterable, Codable, Hashable, Identifiable, Sendabl
         case .gtRed: return "GT-Rot"
         case .oemBlue: return "OEM-Blau"
         case .neonGreen: return "Neon-Grün"
+        case .porscheAmber: return "Porsche-Amber"
+        case .iceSilver: return "Eisweiß / Silber"
+        case .violet: return "Violett"
         }
     }
 
@@ -84,7 +90,244 @@ enum AccentTheme: String, CaseIterable, Codable, Hashable, Identifiable, Sendabl
         case .gtRed: return Theme.rgb(0xFF2D1F)
         case .oemBlue: return Theme.rgb(0x2E9BFF)
         case .neonGreen: return Theme.rgb(0x39FF14)
+        case .porscheAmber: return Theme.rgb(0xFF9F0A)
+        case .iceSilver: return Theme.rgb(0xD6E4F0)
+        case .violet: return Theme.rgb(0xA66BFF)
         }
+    }
+}
+
+// MARK: - Schrift
+
+/// Schriftstile aus den iOS-Systemschriften, ganz ohne Font-Dateien.
+enum DisplayFontStyle: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case oemClean
+    case motorsportCondensed
+    case supercarExpanded
+    case digitalMono
+    case modernRounded
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .oemClean: return "OEM Clean"
+        case .motorsportCondensed: return "Motorsport (schmal)"
+        case .supercarExpanded: return "Supercar (breit)"
+        case .digitalMono: return "Digital Mono"
+        case .modernRounded: return "Modern (rund)"
+        }
+    }
+
+    var design: Font.Design {
+        switch self {
+        case .oemClean, .motorsportCondensed, .supercarExpanded: return .default
+        case .digitalMono: return .monospaced
+        case .modernRounded: return .rounded
+        }
+    }
+
+    var width: Font.Width {
+        switch self {
+        case .motorsportCondensed: return .condensed
+        case .supercarExpanded: return .expanded
+        case .oemClean, .digitalMono, .modernRounded: return .standard
+        }
+    }
+}
+
+enum FontWeightPreset: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case regular
+    case semibold
+    case heavy
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .regular: return "Normal"
+        case .semibold: return "Halbfett"
+        case .heavy: return "Fett"
+        }
+    }
+
+    /// Stärke der großen Messwerte.
+    var valueWeight: Font.Weight {
+        switch self {
+        case .regular: return .regular
+        case .semibold: return .semibold
+        case .heavy: return .heavy
+        }
+    }
+
+    /// Stärke der Beschriftungen, damit sie auch klein lesbar bleiben.
+    var labelWeight: Font.Weight {
+        switch self {
+        case .regular: return .medium
+        case .semibold: return .semibold
+        case .heavy: return .bold
+        }
+    }
+}
+
+enum TextScalePreset: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case compact
+    case normal
+    case large
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .compact: return "Kompakt"
+        case .normal: return "Normal"
+        case .large: return "Groß"
+        }
+    }
+
+    var factor: CGFloat {
+        switch self {
+        case .compact: return 0.88
+        case .normal: return 1
+        case .large: return 1.14
+        }
+    }
+}
+
+/// Rolle eines Textes, bestimmt die Schriftstärke.
+enum TextRole: Sendable {
+    case value
+    case label
+}
+
+/// Die gewählte Schrift. Alle Views erzeugen ihre Schriften ausschließlich hierüber.
+struct Typography: Hashable, Sendable {
+    var style: DisplayFontStyle = .modernRounded
+    var weight: FontWeightPreset = .heavy
+    var scale: TextScalePreset = .normal
+
+    func font(_ size: CGFloat, _ role: TextRole = .label) -> Font {
+        Font.system(
+            size: size * scale.factor,
+            weight: role == .value ? weight.valueWeight : weight.labelWeight,
+            design: style.design
+        )
+        .width(style.width)
+    }
+}
+
+private struct TypographyKey: EnvironmentKey {
+    static let defaultValue = Typography()
+}
+
+extension EnvironmentValues {
+    var typography: Typography {
+        get { self[TypographyKey.self] }
+        set { self[TypographyKey.self] = newValue }
+    }
+}
+
+private struct DashFontModifier: ViewModifier {
+    @Environment(\.typography) private var typography
+
+    let size: CGFloat
+    let role: TextRole
+
+    func body(content: Content) -> some View {
+        content.font(typography.font(size, role))
+    }
+}
+
+extension View {
+    /// Schrift in der gewählten Art, Stärke und Größe. Zahlen zusätzlich mit
+    /// `.monospacedDigit()` versehen.
+    func dashFont(_ size: CGFloat, _ role: TextRole = .label) -> some View {
+        modifier(DashFontModifier(size: size, role: role))
+    }
+}
+
+// MARK: - Karten- und Instrumentenstil
+
+enum CardSurfaceStyle: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case oledFlat
+    case carbonGradient
+    case minimalBorderless
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .oledFlat: return "OLED flach"
+        case .carbonGradient: return "Carbon-Verlauf"
+        case .minimalBorderless: return "Minimal ohne Rahmen"
+        }
+    }
+}
+
+enum GaugeVisualStyle: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case analogNeedle
+    case digitalArc
+    case minimalBar
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .analogNeedle: return "Zeiger-Instrument"
+        case .digitalArc: return "Digitaler Lichtbogen"
+        case .minimalBar: return "Zahl mit Balken"
+        }
+    }
+}
+
+private struct CardSurfaceModifier: ViewModifier {
+    let style: CardSurfaceStyle
+    let cornerRadius: CGFloat
+    let warningColor: Color?
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        content
+            .background {
+                switch style {
+                case .oledFlat:
+                    shape.fill(Theme.rgb(0x0C0C0E))
+                        .overlay(shape.strokeBorder(Theme.rgb(0x2C2C32), lineWidth: 1))
+                case .carbonGradient:
+                    shape.fill(LinearGradient(
+                        colors: [Theme.rgb(0x2A2A30), Theme.rgb(0x151517), Theme.rgb(0x0A0A0C)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+                    .overlay(shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.18), Color.white.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 1
+                    ))
+                case .minimalBorderless:
+                    shape.fill(Theme.Colors.background)
+                }
+            }
+            .overlay {
+                if let warningColor {
+                    shape.strokeBorder(warningColor, lineWidth: Theme.Border.warningBorderWidth)
+                }
+            }
+    }
+}
+
+extension View {
+    /// Kartenhintergrund im gewählten Stil, optional mit Warnrahmen.
+    func cardSurface(
+        _ style: CardSurfaceStyle,
+        cornerRadius: CGFloat = Theme.Border.tileCornerRadius,
+        warningColor: Color? = nil
+    ) -> some View {
+        modifier(CardSurfaceModifier(style: style, cornerRadius: cornerRadius, warningColor: warningColor))
     }
 }
 
@@ -132,71 +375,66 @@ enum TemperatureUnit: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 // MARK: - Kachel-Layout
 
 enum TileLayout: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
-    /// Vier gleich große Werte: Ladedruck, Öldruck, Öltemperatur, Wassertemperatur.
+    /// Alle gewählten Werte gleich groß.
     case grid4
-    /// Ladedruck groß, daneben Öltemperatur und Öldruck.
+    /// Der erste gewählte Wert groß, die übrigen daneben.
     case boostOilFocus
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .grid4: return "4 Werte"
-        case .boostOilFocus: return "Fokus Ladedruck + Öl"
+        case .grid4: return "Raster"
+        case .boostOilFocus: return "Erster Wert groß"
         }
     }
 }
 
-// MARK: - Anzeige-Einstellungen
+// MARK: - Einheiten-Einstellungen
 
-/// Alle vom Nutzer wählbaren Darstellungsoptionen.
+/// Gewählte Einheiten samt Umrechnung und Formatierung.
 struct DisplaySettings: Codable, Hashable, Sendable {
-    var accentTheme: AccentTheme = .gtRed
     var pressureUnit: PressureUnit = .bar
     var temperatureUnit: TemperatureUnit = .celsius
-    var tileLayout: TileLayout = .grid4
 
     /// Rechnet einen Messwert aus der Basiseinheit in die gewählte Einheit um.
     func converted(_ value: Double, for metric: TelemetryMetric) -> Double {
-        switch metric {
-        case .boostPressure, .oilPressure:
-            return pressureUnit.convert(fromBar: value)
-        case .oilTemperature, .coolantTemperature, .intakeAirTemperature:
-            return temperatureUnit.convert(fromCelsius: value)
-        case .engineRPM, .batteryVoltage:
-            return value
+        switch metric.spec.kind {
+        case .pressure: return pressureUnit.convert(fromBar: value)
+        case .temperature: return temperatureUnit.convert(fromCelsius: value)
+        case .plain: return value
         }
     }
 
     func unitSymbol(for metric: TelemetryMetric) -> String {
-        switch metric {
-        case .boostPressure, .oilPressure: return pressureUnit.symbol
-        case .oilTemperature, .coolantTemperature, .intakeAirTemperature: return temperatureUnit.symbol
-        case .engineRPM, .batteryVoltage: return metric.unit
+        switch metric.spec.kind {
+        case .pressure: return pressureUnit.symbol
+        case .temperature: return temperatureUnit.symbol
+        case .plain: return metric.unit
         }
     }
 
-    private func fractionDigits(for metric: TelemetryMetric) -> Int {
-        guard pressureUnit == .psi else { return metric.fractionDigits }
-        switch metric {
-        case .boostPressure: return 1
-        case .oilPressure: return 0
-        default: return metric.fractionDigits
+    /// Instrumentenskala in der gewählten Einheit.
+    func scale(for metric: TelemetryMetric) -> MetricScale {
+        let spec = metric.spec
+        let usesAlternate: Bool
+        switch spec.kind {
+        case .pressure: usesAlternate = pressureUnit == .psi
+        case .temperature: usesAlternate = temperatureUnit == .fahrenheit
+        case .plain: usesAlternate = false
         }
+        return usesAlternate ? (spec.alternateScale ?? spec.scale) : spec.scale
+    }
+
+    private func fractionDigits(for metric: TelemetryMetric) -> Int {
+        guard metric.spec.kind == .pressure, pressureUnit == .psi else { return metric.fractionDigits }
+        // psi-Zahlen sind rund 14-mal größer, eine Stelle weniger genügt.
+        return max(metric.fractionDigits - 1, 0)
     }
 
     /// Umgerechneter Zahlenwert ohne Einheit, zum Beispiel "1,25".
     func formattedValue(_ value: Double, for metric: TelemetryMetric) -> String {
-        let digits = fractionDigits(for: metric)
-        let scale = pow(10.0, Double(digits))
-        let rounded = (converted(value, for: metric) * scale).rounded() / scale
-        // Verhindert die Anzeige "-0,00" bei Werten knapp unter null.
-        let cleaned = rounded == 0 ? 0 : rounded
-        return String(
-            format: "%.\(digits)f",
-            locale: Locale(identifier: "de_DE"),
-            cleaned
-        )
+        TelemetryMetric.format(converted(value, for: metric), digits: fractionDigits(for: metric))
     }
 
     /// Umgerechneter Zahlenwert mit Einheit, zum Beispiel "18,1 psi".

@@ -23,6 +23,9 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
 
         // Darstellung: reist im ContentState mit, damit keine App Group nötig ist.
         var accentTheme: AccentTheme = .gtRed
+        var fontStyle: DisplayFontStyle = .modernRounded
+        /// 2 bis 4 Werte der CarPlay-Kachel in Anzeigereihenfolge.
+        var carPlayMetrics: [TelemetryMetric] = [.boost, .oilPressure, .oilTemp, .coolantTemp]
         var pressureUnit: PressureUnit = .bar
         var temperatureUnit: TemperatureUnit = .celsius
         var tileLayout: TileLayout = .grid4
@@ -36,12 +39,44 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
 }
 
 extension CarTelemetryAttributes.ContentState {
+    /// Darstellungsfelder dürfen fehlen (z. B. bei einer Live Activity, die noch
+    /// von der vorherigen App-Version stammt) und erhalten dann den Standard.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        boostPressure = try container.decode(Double.self, forKey: .boostPressure)
+        oilPressure = try container.decode(Double.self, forKey: .oilPressure)
+        oilTemperature = try container.decode(Double.self, forKey: .oilTemperature)
+        coolantTemperature = try container.decode(Double.self, forKey: .coolantTemperature)
+        engineRPM = try container.decode(Int.self, forKey: .engineRPM)
+        intakeAirTemperature = try container.decode(Double.self, forKey: .intakeAirTemperature)
+        batteryVoltage = try container.decode(Double.self, forKey: .batteryVoltage)
+        peakBoostPressure = try container.decode(Double.self, forKey: .peakBoostPressure)
+        isConnected = try container.decode(Bool.self, forKey: .isConnected)
+        isSimulated = try container.decode(Bool.self, forKey: .isSimulated)
+        warningLevel = try container.decode(TelemetryWarningLevel.self, forKey: .warningLevel)
+        warningMessage = try container.decode(String.self, forKey: .warningMessage)
+
+        accentTheme = (try? container.decode(AccentTheme.self, forKey: .accentTheme)) ?? .gtRed
+        fontStyle = (try? container.decode(DisplayFontStyle.self, forKey: .fontStyle)) ?? .modernRounded
+        let ids = (try? container.decode([String].self, forKey: .carPlayMetrics)) ?? []
+        carPlayMetrics = ids.isEmpty
+            ? DashboardConfig().carPlayMetrics
+            : DashboardConfig.normalizedCarPlayMetrics(ids.compactMap(TelemetryMetric.init(rawValue:)))
+        pressureUnit = (try? container.decode(PressureUnit.self, forKey: .pressureUnit)) ?? .bar
+        temperatureUnit = (try? container.decode(TemperatureUnit.self, forKey: .temperatureUnit)) ?? .celsius
+        tileLayout = (try? container.decode(TileLayout.self, forKey: .tileLayout)) ?? .grid4
+        warmOilTemperature = (try? container.decode(Double.self, forKey: .warmOilTemperature))
+            ?? Theme.warmOilTemperature
+    }
+
     init(
         data: CarTelemetryData,
         peakBoostPressure: Double,
         connection: TelemetryConnection,
         warning: TelemetryWarning,
         settings: DisplaySettings = DisplaySettings(),
+        config: DashboardConfig = DashboardConfig(),
         warmOilTemperature: Double = Theme.warmOilTemperature
     ) {
         self.init(
@@ -57,21 +92,31 @@ extension CarTelemetryAttributes.ContentState {
             isSimulated: connection.isSimulated,
             warningLevel: warning.level,
             warningMessage: warning.message,
-            accentTheme: settings.accentTheme,
+            accentTheme: config.accentTheme,
+            fontStyle: config.fontStyle,
+            carPlayMetrics: config.carPlayMetrics,
             pressureUnit: settings.pressureUnit,
             temperatureUnit: settings.temperatureUnit,
-            tileLayout: settings.tileLayout,
+            tileLayout: config.carPlayLayout,
             warmOilTemperature: warmOilTemperature
         )
     }
 
-    /// Die mitgereisten Anzeige-Einstellungen, inklusive Umrechnung und Formatierung.
+    /// Messwert in der Basiseinheit.
+    func value(for metric: TelemetryMetric) -> Double {
+        switch metric {
+        case .boost: return boostPressure
+        case .oilPressure: return oilPressure
+        case .oilTemp: return oilTemperature
+        case .coolantTemp: return coolantTemperature
+        case .rpm: return Double(engineRPM)
+        case .intakeTemp: return intakeAirTemperature
+        case .voltage: return batteryVoltage
+        }
+    }
+
+    /// Die mitgereisten Einheiten, inklusive Umrechnung und Formatierung.
     var displaySettings: DisplaySettings {
-        DisplaySettings(
-            accentTheme: accentTheme,
-            pressureUnit: pressureUnit,
-            temperatureUnit: temperatureUnit,
-            tileLayout: tileLayout
-        )
+        DisplaySettings(pressureUnit: pressureUnit, temperatureUnit: temperatureUnit)
     }
 }

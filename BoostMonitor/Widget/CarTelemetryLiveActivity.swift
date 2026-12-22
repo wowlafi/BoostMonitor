@@ -13,15 +13,20 @@ struct CarTelemetryLiveActivity: Widget {
         } dynamicIsland: { context in
             let display = TelemetryDisplay(state: context.state, isStale: context.isStale)
 
+            let metrics = context.state.carPlayMetrics
+            let first = metrics.first ?? .boost
+            let second = metrics.dropFirst().first ?? .oilTemp
+            let others = Array(metrics.dropFirst(2))
+
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    MetricColumn(display: display, metric: .boostPressure, valueSize: Theme.FontSize.heroValue)
+                    MetricColumn(display: display, metric: first, valueSize: Theme.FontSize.heroValue)
                         .padding(.leading, Theme.Spacing.small)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     MetricColumn(
                         display: display,
-                        metric: .oilTemperature,
+                        metric: second,
                         valueSize: Theme.FontSize.heroValue,
                         alignment: .trailing
                     )
@@ -29,10 +34,13 @@ struct CarTelemetryLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: Theme.Spacing.small) {
-                        HStack {
-                            InlineMetric(display: display, metric: .oilPressure)
-                            Spacer(minLength: Theme.Spacing.medium)
-                            InlineMetric(display: display, metric: .coolantTemperature)
+                        if !others.isEmpty {
+                            HStack(spacing: Theme.Spacing.medium) {
+                                ForEach(others) { metric in
+                                    InlineMetric(display: display, metric: metric)
+                                        .frame(maxWidth: .infinity)
+                                }
+                            }
                         }
                         StatusLine(display: display, size: Theme.FontSize.label + 1)
                     }
@@ -40,13 +48,13 @@ struct CarTelemetryLiveActivity: Widget {
                 }
             } compactLeading: {
                 HStack(spacing: Theme.Spacing.extraSmall) {
-                    Image(systemName: "gauge.with.needle")
+                    Image(systemName: first.symbolName)
                         .foregroundStyle(display.state.accentTheme.color)
-                    Text(display.valueText(.boostPressure))
+                    Text(display.valueText(first))
                         .monospacedDigit()
-                        .foregroundStyle(display.valueColor(.boostPressure))
+                        .foregroundStyle(display.valueColor(first))
                 }
-                .font(.system(size: Theme.FontSize.island, weight: .bold, design: .rounded))
+                .font(display.font(Theme.FontSize.island, .value))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             } compactTrailing: {
@@ -56,11 +64,11 @@ struct CarTelemetryLiveActivity: Widget {
                         Image(systemName: display.status.symbolName)
                             .foregroundStyle(display.status.color)
                     }
-                    Text(display.valueText(.oilTemperature) + "°")
+                    Text(display.valueText(second) + (second.spec.kind == .temperature ? "°" : ""))
                         .monospacedDigit()
-                        .foregroundStyle(display.valueColor(.oilTemperature))
+                        .foregroundStyle(display.valueColor(second))
                 }
-                .font(.system(size: Theme.FontSize.island, weight: .bold, design: .rounded))
+                .font(display.font(Theme.FontSize.island, .value))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
             } minimal: {
@@ -68,8 +76,8 @@ struct CarTelemetryLiveActivity: Widget {
                     Image(systemName: display.status.symbolName)
                         .foregroundStyle(display.status.color)
                 } else {
-                    Text(display.valueText(.boostPressure))
-                        .font(.system(size: Theme.FontSize.label, weight: .heavy, design: .rounded))
+                    Text(display.valueText(first))
+                        .font(display.font(Theme.FontSize.label, .value))
                         .monospacedDigit()
                         .foregroundStyle(display.status.color)
                         .lineLimit(1)
@@ -153,22 +161,16 @@ private struct TelemetryDisplay {
         }
     }
 
-    func rawValue(_ metric: TelemetryMetric) -> Double {
-        switch metric {
-        case .boostPressure: return state.boostPressure
-        case .oilPressure: return state.oilPressure
-        case .oilTemperature: return state.oilTemperature
-        case .coolantTemperature: return state.coolantTemperature
-        case .engineRPM: return Double(state.engineRPM)
-        case .intakeAirTemperature: return state.intakeAirTemperature
-        case .batteryVoltage: return state.batteryVoltage
-        }
+    /// Die in der App gewählte Schriftart, in fester Stärke und Größe,
+    /// weil der Platz in Kachel und Dynamic Island knapp ist.
+    func font(_ size: CGFloat, _ role: TextRole = .label) -> Font {
+        Typography(style: state.fontStyle, weight: .heavy, scale: .normal).font(size, role)
     }
 
     /// Ohne aktuelle Daten erscheinen Striche statt alter Zahlen.
     func valueText(_ metric: TelemetryMetric) -> String {
         guard hasLiveData else { return "––" }
-        return state.displaySettings.formattedValue(rawValue(metric), for: metric)
+        return state.displaySettings.formattedValue(state.value(for: metric), for: metric)
     }
 
     func unitText(_ metric: TelemetryMetric) -> String {
@@ -183,19 +185,8 @@ private struct TelemetryDisplay {
     func valueColor(_ metric: TelemetryMetric) -> Color {
         guard hasLiveData else { return Theme.Colors.textInactive }
         if isWarned(metric) { return status.color }
-        if metric == .oilTemperature && isWarmingUp { return Theme.Colors.statusCaution }
+        if metric == .oilTemp && isWarmingUp { return Theme.Colors.statusCaution }
         return Theme.Colors.textPrimary
-    }
-
-    func shortTitle(_ metric: TelemetryMetric) -> String {
-        switch metric {
-        case .boostPressure: return "LADE"
-        case .oilPressure, .oilTemperature: return "ÖL"
-        case .coolantTemperature: return "H₂O"
-        case .engineRPM: return "DREHZ."
-        case .intakeAirTemperature: return "LUFT"
-        case .batteryVoltage: return "BATT."
-        }
     }
 }
 
@@ -230,6 +221,8 @@ private struct CarTelemetryActivityView: View {
 private struct CarPlayTileView: View {
     let display: TelemetryDisplay
 
+    private var metrics: [TelemetryMetric] { display.state.carPlayMetrics }
+
     var body: some View {
         GeometryReader { proxy in
             let isTall = proxy.size.height >= 90
@@ -239,7 +232,7 @@ private struct CarPlayTileView: View {
 
                 switch display.state.tileLayout {
                 case .grid4:
-                    grid(valueSize: isTall ? Theme.FontSize.tileValueRegular : Theme.FontSize.tileValueCompact)
+                    grid(isTall: isTall)
                 case .boostOilFocus:
                     focus(isTall: isTall, width: proxy.size.width)
                 }
@@ -256,47 +249,52 @@ private struct CarPlayTileView: View {
         }
     }
 
-    private func grid(valueSize: CGFloat) -> some View {
-        VStack(spacing: Theme.Spacing.extraSmall) {
+    /// 2 oder 3 Werte stehen als hohe Spalten nebeneinander, 4 Werte im 2×2-Raster.
+    @ViewBuilder
+    private func grid(isTall: Bool) -> some View {
+        if metrics.count <= 3 {
+            let large = isTall ? Theme.FontSize.tileHeroRegular : Theme.FontSize.tileHeroCompact
+            let medium = isTall ? Theme.FontSize.tileValueRegular : Theme.FontSize.tileValueCompact
+
             HStack(spacing: Theme.Spacing.small) {
-                TileCell(display: display, metric: .boostPressure, valueSize: valueSize)
-                TileCell(display: display, metric: .oilPressure, valueSize: valueSize)
+                ForEach(metrics) { metric in
+                    HeroCell(display: display, metric: metric, valueSize: metrics.count == 2 ? large : medium)
+                }
             }
-            HStack(spacing: Theme.Spacing.small) {
-                TileCell(display: display, metric: .oilTemperature, valueSize: valueSize)
-                TileCell(display: display, metric: .coolantTemperature, valueSize: valueSize)
+        } else {
+            let valueSize = isTall ? Theme.FontSize.tileValueRegular : Theme.FontSize.tileValueCompact
+
+            VStack(spacing: Theme.Spacing.extraSmall) {
+                HStack(spacing: Theme.Spacing.small) {
+                    ForEach(metrics.prefix(2)) { metric in
+                        TileCell(display: display, metric: metric, valueSize: valueSize)
+                    }
+                }
+                HStack(spacing: Theme.Spacing.small) {
+                    ForEach(metrics.dropFirst(2)) { metric in
+                        TileCell(display: display, metric: metric, valueSize: valueSize)
+                    }
+                }
             }
         }
     }
 
     private func focus(isTall: Bool, width: CGFloat) -> some View {
-        let sideSize = isTall ? Theme.FontSize.tileValueRegular : Theme.FontSize.tileValueCompact
+        let others = Array(metrics.dropFirst())
+        let regular = isTall ? Theme.FontSize.tileValueRegular : Theme.FontSize.tileValueCompact
+        let sideSize = others.count > 2 ? regular * 0.7 : regular
 
         return HStack(spacing: Theme.Spacing.small) {
-            VStack(spacing: 0) {
-                Text("LADE \(display.unitText(.boostPressure))")
-                    .font(.system(size: Theme.FontSize.tileLabel + 1, weight: .heavy))
-                    .foregroundStyle(display.state.accentTheme.color)
-                Text(display.valueText(.boostPressure))
-                    .font(.system(
-                        size: isTall ? Theme.FontSize.tileHeroRegular : Theme.FontSize.tileHeroCompact,
-                        weight: .heavy,
-                        design: .rounded
-                    ))
-                    .monospacedDigit()
-                    .foregroundStyle(display.valueColor(.boostPressure))
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(
-                Theme.Colors.card,
-                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            HeroCell(
+                display: display,
+                metric: metrics.first ?? .boost,
+                valueSize: isTall ? Theme.FontSize.tileHeroRegular : Theme.FontSize.tileHeroCompact
             )
 
             VStack(spacing: Theme.Spacing.extraSmall) {
-                TileCell(display: display, metric: .oilTemperature, valueSize: sideSize)
-                TileCell(display: display, metric: .oilPressure, valueSize: sideSize)
+                ForEach(others) { metric in
+                    TileCell(display: display, metric: metric, valueSize: sideSize)
+                }
             }
             .frame(width: width * 0.43)
         }
@@ -307,6 +305,14 @@ private struct LockScreenView: View {
     let vehicleName: String
     let display: TelemetryDisplay
 
+    /// Zuerst die Werte der CarPlay-Kachel, dann weitere bis insgesamt sechs.
+    private var rows: [[TelemetryMetric]] {
+        let chosen = display.state.carPlayMetrics
+        let filled = chosen + TelemetryMetric.allCases.filter { !chosen.contains($0) }
+        let shown = Array(filled.prefix(6))
+        return [Array(shown.prefix(3)), Array(shown.dropFirst(3))]
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
             HStack(spacing: Theme.Spacing.medium) {
@@ -314,21 +320,18 @@ private struct LockScreenView: View {
                     .fill(display.state.accentTheme.color)
                     .frame(width: 4, height: 16)
                 Text(vehicleName)
-                    .font(.system(size: Theme.FontSize.title, weight: .semibold))
+                    .font(display.font(Theme.FontSize.title))
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .lineLimit(1)
                 Spacer(minLength: Theme.Spacing.medium)
                 StatusLine(display: display, size: Theme.FontSize.title - 2)
             }
-            HStack(spacing: Theme.Spacing.medium) {
-                cell(.boostPressure)
-                cell(.oilPressure)
-                cell(.engineRPM)
-            }
-            HStack(spacing: Theme.Spacing.medium) {
-                cell(.oilTemperature)
-                cell(.coolantTemperature)
-                cell(.batteryVoltage)
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: Theme.Spacing.medium) {
+                    ForEach(row) { metric in
+                        cell(metric)
+                    }
+                }
             }
         }
         .padding(Theme.Spacing.large)
@@ -358,7 +361,7 @@ private struct StatusLine: View {
             Image(systemName: display.status.symbolName)
             Text(display.statusText)
         }
-        .font(.system(size: size, weight: .bold))
+        .font(display.font(size))
         .foregroundStyle(display.status.color)
         .lineLimit(1)
         .minimumScaleFactor(0.6)
@@ -374,22 +377,24 @@ private struct TileCell: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.extraSmall) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(display.shortTitle(metric))
+                Text(metric.shortLabel)
                     .foregroundStyle(display.state.accentTheme.color)
                 Text(display.unitText(metric))
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
-            .font(.system(size: Theme.FontSize.tileLabel, weight: .heavy))
-            .fixedSize()
+            .font(display.font(Theme.FontSize.tileLabel))
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
 
             Spacer(minLength: 0)
 
             Text(display.valueText(metric))
-                .font(.system(size: valueSize, weight: .heavy, design: .rounded))
+                .font(display.font(valueSize, .value))
                 .monospacedDigit()
                 .foregroundStyle(display.valueColor(metric))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
+                .layoutPriority(1)
         }
         .padding(.horizontal, Theme.Spacing.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -398,6 +403,33 @@ private struct TileCell: View {
 
     private var fillColor: Color {
         display.isWarned(metric) ? display.status.color.opacity(0.28) : Theme.Colors.card
+    }
+}
+
+/// Name über einer großen Zahl, für die CarPlay-Kachel.
+private struct HeroCell: View {
+    let display: TelemetryDisplay
+    let metric: TelemetryMetric
+    let valueSize: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("\(metric.shortLabel) \(display.unitText(metric))")
+                .font(display.font(Theme.FontSize.tileLabel + 1))
+                .foregroundStyle(display.state.accentTheme.color)
+            Text(display.valueText(metric))
+                .font(display.font(valueSize, .value))
+                .monospacedDigit()
+                .foregroundStyle(display.valueColor(metric))
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.4)
+        .padding(.horizontal, Theme.Spacing.extraSmall)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            display.isWarned(metric) ? display.status.color.opacity(0.28) : Theme.Colors.card,
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
     }
 }
 
@@ -411,10 +443,10 @@ private struct MetricColumn: View {
     var body: some View {
         VStack(alignment: alignment, spacing: 0) {
             Text("\(metric.title) \(display.unitText(metric))")
-                .font(.system(size: Theme.FontSize.label, weight: .semibold))
+                .font(display.font(Theme.FontSize.label))
                 .foregroundStyle(Theme.Colors.textSecondary)
             Text(display.valueText(metric))
-                .font(.system(size: valueSize, weight: .bold, design: .rounded))
+                .font(display.font(valueSize, .value))
                 .monospacedDigit()
                 .foregroundStyle(display.valueColor(metric))
         }
@@ -431,10 +463,10 @@ private struct InlineMetric: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
             Text(metric.title)
-                .font(.system(size: Theme.FontSize.label, weight: .semibold))
+                .font(display.font(Theme.FontSize.label))
                 .foregroundStyle(Theme.Colors.textSecondary)
             Text("\(display.valueText(metric)) \(display.unitText(metric))")
-                .font(.system(size: Theme.FontSize.title, weight: .bold, design: .rounded))
+                .font(display.font(Theme.FontSize.title, .value))
                 .monospacedDigit()
                 .foregroundStyle(display.valueColor(metric))
         }

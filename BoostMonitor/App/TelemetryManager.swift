@@ -7,9 +7,11 @@ import Observation
 /// Schlüssel in den normalen UserDefaults der App (keine App Group).
 enum SettingsKey {
     static let displaySettings = "displaySettings"
+    static let dashboardConfig = "dashboardConfig"
     static let warningThresholds = "warningThresholds"
     static let dataSourceMode = "dataSourceMode"
     static let keepDisplayAwake = "keepDisplayAwake"
+    /// Schlüssel aus Phase 3, werden nur noch einmalig übernommen.
     static let shiftLightSource = "shiftLightSource"
     static let shiftPointRPM = "shiftPointRPM"
 }
@@ -44,6 +46,16 @@ struct WarningThresholds: Codable, Hashable, Sendable {
 enum WarningLimits {
     static let boostCaution = 1.7
     static let boostCritical = 1.9
+    static let rpmCaution = 6_800.0
+    static let rpmCritical = 7_200.0
+    static let intakeCaution = 60.0
+    static let intakeCritical = 75.0
+    static let voltageLowCaution = 12.0
+    static let voltageLowCritical = 11.5
+    static let voltageHighCaution = 15.2
+    static let voltageHighCritical = 15.6
+    static let oilCriticalOffset = 10.0
+    static let coolantCriticalOffset = 7.0
     static let oilPressureMargin = 0.3
     static let engineRunningRPM = 500.0
 
@@ -57,10 +69,9 @@ enum WarningLimits {
 
 /// Ein Messpunkt für die Verlaufsdiagramme (Basiseinheiten bar und °C).
 struct TelemetryHistorySample: Identifiable, Hashable, Sendable {
-    let timestamp: Date
-    let boostPressure: Double
-    let oilTemperature: Double
+    let data: CarTelemetryData
 
+    var timestamp: Date { data.timestamp }
     var id: Date { timestamp }
 }
 
@@ -77,11 +88,7 @@ struct TelemetryHistory: Sendable {
            data.timestamp.timeIntervalSince(last.timestamp) < Self.minimumSpacing {
             return
         }
-        samples.append(TelemetryHistorySample(
-            timestamp: data.timestamp,
-            boostPressure: data.boostPressure,
-            oilTemperature: data.oilTemperature
-        ))
+        samples.append(TelemetryHistorySample(data: data))
         let oldest = data.timestamp.addingTimeInterval(-Self.duration)
         let expired = samples.prefix { $0.timestamp < oldest }.count
         let overflow = max(samples.count - Self.capacity, 0)
@@ -121,19 +128,11 @@ struct TelemetrySmoother: Sendable {
         var result = data
         for metric in TelemetryMetric.allCases {
             var average = averages[metric]
-                ?? MovingAverage(windowSize: Self.windowSize(for: metric))
+                ?? MovingAverage(windowSize: metric.spec.smoothingWindow)
             result[metric] = average.add(data[metric])
             averages[metric] = average
         }
         return result
-    }
-
-    private static func windowSize(for metric: TelemetryMetric) -> Int {
-        switch metric {
-        case .boostPressure, .oilPressure, .engineRPM: return 4
-        case .batteryVoltage: return 8
-        case .oilTemperature, .coolantTemperature, .intakeAirTemperature: return 12
-        }
     }
 }
 
@@ -195,7 +194,7 @@ struct WarningEvaluator: Sendable {
                 message: "Wassertemperatur zu hoch",
                 direction: .above,
                 caution: thresholds.coolantTemperature,
-                critical: thresholds.coolantTemperature + 7,
+                critical: thresholds.coolantTemperature + WarningLimits.coolantCriticalOffset,
                 hysteresis: 3,
                 value: { $0.coolantTemperature }
             ),
@@ -203,7 +202,7 @@ struct WarningEvaluator: Sendable {
                 message: "Öltemperatur zu hoch",
                 direction: .above,
                 caution: thresholds.oilTemperature,
-                critical: thresholds.oilTemperature + 10,
+                critical: thresholds.oilTemperature + WarningLimits.oilCriticalOffset,
                 hysteresis: 3,
                 value: { $0.oilTemperature }
             ),
@@ -218,32 +217,32 @@ struct WarningEvaluator: Sendable {
             WarningRule(
                 message: "Drehzahl zu hoch",
                 direction: .above,
-                caution: 6_800,
-                critical: 7_200,
+                caution: WarningLimits.rpmCaution,
+                critical: WarningLimits.rpmCritical,
                 hysteresis: 200,
                 value: { $0.engineRPM }
             ),
             WarningRule(
                 message: "Ansaugluft zu heiß",
                 direction: .above,
-                caution: 60,
-                critical: 75,
+                caution: WarningLimits.intakeCaution,
+                critical: WarningLimits.intakeCritical,
                 hysteresis: 3,
                 value: { $0.intakeAirTemperature }
             ),
             WarningRule(
                 message: "Batteriespannung zu niedrig",
                 direction: .below,
-                caution: 12.0,
-                critical: 11.5,
+                caution: WarningLimits.voltageLowCaution,
+                critical: WarningLimits.voltageLowCritical,
                 hysteresis: 0.3,
                 value: { $0.batteryVoltage }
             ),
             WarningRule(
                 message: "Batteriespannung zu hoch",
                 direction: .above,
-                caution: 15.2,
-                critical: 15.6,
+                caution: WarningLimits.voltageHighCaution,
+                critical: WarningLimits.voltageHighCritical,
                 hysteresis: 0.2,
                 value: { $0.batteryVoltage }
             )
@@ -288,13 +287,28 @@ final class TelemetryManager {
     /// Verlauf der letzten 60 Sekunden für die Diagramme.
     private(set) var history = TelemetryHistory()
 
-    /// Darstellungsoptionen. Änderungen werden gespeichert und sofort an die
+    /// Einheiten. Änderungen werden gespeichert und sofort an die
     /// Live Activity übertragen.
     var displaySettings: DisplaySettings = TelemetryManager.loadDisplaySettings() {
         didSet {
             guard displaySettings != oldValue else { return }
             saveDisplaySettings()
             updateLiveActivity(force: true)
+        }
+    }
+
+    /// Design und Layout. Jede Änderung wird sofort gespeichert.
+    var config: DashboardConfig = TelemetryManager.loadDashboardConfig() {
+        didSet {
+            guard config != oldValue else { return }
+            saveDashboardConfig()
+            // Nur Änderungen, die in der Live Activity sichtbar sind, lösen ein Update aus.
+            if config.accentTheme != oldValue.accentTheme
+                || config.fontStyle != oldValue.fontStyle
+                || config.carPlayLayout != oldValue.carPlayLayout
+                || config.carPlayMetrics != oldValue.carPlayMetrics {
+                updateLiveActivity(force: true)
+            }
         }
     }
 
@@ -337,6 +351,8 @@ final class TelemetryManager {
 
     init() {
         warningEvaluator = WarningEvaluator(thresholds: thresholds)
+        // Hält eine aus Phase 3 übernommene Konfiguration sofort fest.
+        saveDashboardConfig()
         adoptExistingActivities()
         // Eine übernommene Live Activity erhält sofort die gespeicherten Einstellungen.
         updateLiveActivity(force: true)
@@ -358,6 +374,50 @@ final class TelemetryManager {
     private func saveDisplaySettings() {
         guard let data = try? JSONEncoder().encode(displaySettings) else { return }
         UserDefaults.standard.set(data, forKey: SettingsKey.displaySettings)
+    }
+
+    private nonisolated static func loadDashboardConfig() -> DashboardConfig {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: SettingsKey.dashboardConfig),
+           let config = try? JSONDecoder().decode(DashboardConfig.self, from: data) {
+            return config
+        }
+        return migratedDashboardConfig()
+    }
+
+    /// Übernimmt Akzentfarbe, Kachel-Layout und LED-Leiste aus Phase 3.
+    private nonisolated static func migratedDashboardConfig() -> DashboardConfig {
+        struct LegacySettings: Decodable {
+            let accentTheme: AccentTheme?
+            let tileLayout: TileLayout?
+        }
+
+        let defaults = UserDefaults.standard
+        var config = DashboardConfig()
+        if let data = defaults.data(forKey: SettingsKey.displaySettings),
+           let legacy = try? JSONDecoder().decode(LegacySettings.self, from: data) {
+            config.accentTheme = legacy.accentTheme ?? config.accentTheme
+            config.carPlayLayout = legacy.tileLayout ?? config.carPlayLayout
+        }
+        if let source = defaults.string(forKey: SettingsKey.shiftLightSource)
+            .flatMap(ShiftLightSource.init(rawValue:)) {
+            config.shiftLightSource = source
+        }
+        let shiftPoint = defaults.double(forKey: SettingsKey.shiftPointRPM)
+        if DashboardConfig.shiftPointRange.contains(shiftPoint) {
+            config.shiftPointRPM = shiftPoint
+        }
+        return config
+    }
+
+    private func saveDashboardConfig() {
+        guard let data = try? JSONEncoder().encode(config) else { return }
+        UserDefaults.standard.set(data, forKey: SettingsKey.dashboardConfig)
+    }
+
+    /// Setzt Design und Layout zurück. Einheiten und Warnschwellen bleiben erhalten.
+    func resetDashboardConfig() {
+        config = DashboardConfig()
     }
 
     private nonisolated static func loadThresholds() -> WarningThresholds {
@@ -569,10 +629,11 @@ final class TelemetryManager {
         )
         let state = CarTelemetryAttributes.ContentState(
             data: data,
-            peakBoostPressure: peaks[.boostPressure]?.maximum ?? data.boostPressure,
+            peakBoostPressure: peaks[.boost]?.maximum ?? data.boostPressure,
             connection: connection,
             warning: warning,
             settings: displaySettings,
+            config: config,
             warmOilTemperature: thresholds.warmOilTemperature
         )
         return ActivityContent(
