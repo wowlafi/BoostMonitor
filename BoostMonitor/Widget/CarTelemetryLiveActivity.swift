@@ -140,7 +140,7 @@ private struct TelemetryDisplay {
     }
 
     private var isWarmingUp: Bool {
-        state.oilTemperature < Theme.warmOilTemperature
+        state.oilTemperature < state.warmOilTemperature
     }
 
     var statusText: String {

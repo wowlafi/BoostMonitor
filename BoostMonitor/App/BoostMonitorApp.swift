@@ -8,6 +8,7 @@ struct BoostMonitorApp: App {
         WindowGroup {
             ContentView()
                 .environment(manager)
+                .preferredColorScheme(.dark)
         }
     }
 }

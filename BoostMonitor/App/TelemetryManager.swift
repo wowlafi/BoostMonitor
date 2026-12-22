@@ -2,6 +2,97 @@ import ActivityKit
 import Foundation
 import Observation
 
+// MARK: - Gespeicherte Einstellungen
+
+/// Schlüssel in den normalen UserDefaults der App (keine App Group).
+enum SettingsKey {
+    static let displaySettings = "displaySettings"
+    static let warningThresholds = "warningThresholds"
+    static let dataSourceMode = "dataSourceMode"
+    static let keepDisplayAwake = "keepDisplayAwake"
+    static let shiftLightSource = "shiftLightSource"
+    static let shiftPointRPM = "shiftPointRPM"
+}
+
+/// Woher die Messwerte kommen.
+enum DataSourceMode: String, CaseIterable, Identifiable, Sendable {
+    case simulation
+    case obd2
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .simulation: return "Simulation"
+        case .obd2: return "OBD2-Adapter"
+        }
+    }
+}
+
+/// Vom Nutzer einstellbare Schwellen, immer in °C gespeichert.
+struct WarningThresholds: Codable, Hashable, Sendable {
+    var oilTemperature: Double = 125
+    var coolantTemperature: Double = 108
+    var warmOilTemperature: Double = Theme.warmOilTemperature
+
+    static let oilRange: ClosedRange<Double> = 100...145
+    static let coolantRange: ClosedRange<Double> = 95...120
+    static let warmUpRange: ClosedRange<Double> = 50...90
+}
+
+/// Feste Grenzwerte, die Warnlogik und Instrumente gemeinsam nutzen.
+enum WarningLimits {
+    static let boostCaution = 1.7
+    static let boostCritical = 1.9
+    static let oilPressureMargin = 0.3
+    static let engineRunningRPM = 500.0
+
+    /// Mindestöldruck in bar, steigt mit der Drehzahl.
+    static func minimumOilPressure(rpm: Double) -> Double {
+        0.4 + rpm / 1_000 * 0.4
+    }
+}
+
+// MARK: - Verlauf
+
+/// Ein Messpunkt für die Verlaufsdiagramme (Basiseinheiten bar und °C).
+struct TelemetryHistorySample: Identifiable, Hashable, Sendable {
+    let timestamp: Date
+    let boostPressure: Double
+    let oilTemperature: Double
+
+    var id: Date { timestamp }
+}
+
+/// Ringpuffer für die letzten 60 Sekunden. Alte Messpunkte fallen vorne heraus.
+struct TelemetryHistory: Sendable {
+    static let duration: TimeInterval = 60
+    private static let minimumSpacing: TimeInterval = 0.2
+    private static let capacity = 320
+
+    private(set) var samples: [TelemetryHistorySample] = []
+
+    mutating func append(_ data: CarTelemetryData) {
+        if let last = samples.last,
+           data.timestamp.timeIntervalSince(last.timestamp) < Self.minimumSpacing {
+            return
+        }
+        samples.append(TelemetryHistorySample(
+            timestamp: data.timestamp,
+            boostPressure: data.boostPressure,
+            oilTemperature: data.oilTemperature
+        ))
+        let oldest = data.timestamp.addingTimeInterval(-Self.duration)
+        let expired = samples.prefix { $0.timestamp < oldest }.count
+        let overflow = max(samples.count - Self.capacity, 0)
+        samples.removeFirst(max(expired, overflow))
+    }
+
+    mutating func clear() {
+        samples.removeAll(keepingCapacity: true)
+    }
+}
+
 // MARK: - Glättung
 
 /// Gleitender Mittelwert über die letzten `windowSize` Werte.
@@ -85,86 +176,92 @@ struct WarningRule: Sendable {
 
 struct WarningEvaluator: Sendable {
     /// Bei gleicher Warnstufe gewinnt die weiter oben stehende Regel.
-    private static let rules: [WarningRule] = [
-        // Bewertet wird der Abstand zum Mindestdruck, der mit der Drehzahl steigt.
-        WarningRule(
-            message: "Öldruck zu niedrig",
-            direction: .below,
-            caution: 0.3,
-            critical: 0,
-            hysteresis: 0.15,
-            value: { data in
-                // Bei stehendem Motor ist fehlender Öldruck normal.
-                guard data.engineRPM >= 500 else { return 10 }
-                return data.oilPressure - (0.4 + data.engineRPM / 1_000 * 0.4)
-            }
-        ),
-        WarningRule(
-            message: "Wassertemperatur zu hoch",
-            direction: .above,
-            caution: 108,
-            critical: 115,
-            hysteresis: 3,
-            value: { $0.coolantTemperature }
-        ),
-        WarningRule(
-            message: "Öltemperatur zu hoch",
-            direction: .above,
-            caution: 125,
-            critical: 135,
-            hysteresis: 3,
-            value: { $0.oilTemperature }
-        ),
-        WarningRule(
-            message: "Ladedruck zu hoch",
-            direction: .above,
-            caution: 1.7,
-            critical: 1.9,
-            hysteresis: 0.1,
-            value: { $0.boostPressure }
-        ),
-        WarningRule(
-            message: "Drehzahl zu hoch",
-            direction: .above,
-            caution: 6_800,
-            critical: 7_200,
-            hysteresis: 200,
-            value: { $0.engineRPM }
-        ),
-        WarningRule(
-            message: "Ansaugluft zu heiß",
-            direction: .above,
-            caution: 60,
-            critical: 75,
-            hysteresis: 3,
-            value: { $0.intakeAirTemperature }
-        ),
-        WarningRule(
-            message: "Batteriespannung zu niedrig",
-            direction: .below,
-            caution: 12.0,
-            critical: 11.5,
-            hysteresis: 0.3,
-            value: { $0.batteryVoltage }
-        ),
-        WarningRule(
-            message: "Batteriespannung zu hoch",
-            direction: .above,
-            caution: 15.2,
-            critical: 15.6,
-            hysteresis: 0.2,
-            value: { $0.batteryVoltage }
-        )
-    ]
+    private static func makeRules(_ thresholds: WarningThresholds) -> [WarningRule] {
+        [
+            // Bewertet wird der Abstand zum Mindestdruck, der mit der Drehzahl steigt.
+            WarningRule(
+                message: "Öldruck zu niedrig",
+                direction: .below,
+                caution: WarningLimits.oilPressureMargin,
+                critical: 0,
+                hysteresis: 0.15,
+                value: { data in
+                    // Bei stehendem Motor ist fehlender Öldruck normal.
+                    guard data.engineRPM >= WarningLimits.engineRunningRPM else { return 10 }
+                    return data.oilPressure - WarningLimits.minimumOilPressure(rpm: data.engineRPM)
+                }
+            ),
+            WarningRule(
+                message: "Wassertemperatur zu hoch",
+                direction: .above,
+                caution: thresholds.coolantTemperature,
+                critical: thresholds.coolantTemperature + 7,
+                hysteresis: 3,
+                value: { $0.coolantTemperature }
+            ),
+            WarningRule(
+                message: "Öltemperatur zu hoch",
+                direction: .above,
+                caution: thresholds.oilTemperature,
+                critical: thresholds.oilTemperature + 10,
+                hysteresis: 3,
+                value: { $0.oilTemperature }
+            ),
+            WarningRule(
+                message: "Ladedruck zu hoch",
+                direction: .above,
+                caution: WarningLimits.boostCaution,
+                critical: WarningLimits.boostCritical,
+                hysteresis: 0.1,
+                value: { $0.boostPressure }
+            ),
+            WarningRule(
+                message: "Drehzahl zu hoch",
+                direction: .above,
+                caution: 6_800,
+                critical: 7_200,
+                hysteresis: 200,
+                value: { $0.engineRPM }
+            ),
+            WarningRule(
+                message: "Ansaugluft zu heiß",
+                direction: .above,
+                caution: 60,
+                critical: 75,
+                hysteresis: 3,
+                value: { $0.intakeAirTemperature }
+            ),
+            WarningRule(
+                message: "Batteriespannung zu niedrig",
+                direction: .below,
+                caution: 12.0,
+                critical: 11.5,
+                hysteresis: 0.3,
+                value: { $0.batteryVoltage }
+            ),
+            WarningRule(
+                message: "Batteriespannung zu hoch",
+                direction: .above,
+                caution: 15.2,
+                critical: 15.6,
+                hysteresis: 0.2,
+                value: { $0.batteryVoltage }
+            )
+        ]
+    }
 
-    private var levels = Array(
-        repeating: TelemetryWarningLevel.normal,
-        count: WarningEvaluator.rules.count
-    )
+    private let rules: [WarningRule]
+    private var levels: [TelemetryWarningLevel]
+
+    init(thresholds: WarningThresholds = WarningThresholds()) {
+        let rules = Self.makeRules(thresholds)
+        self.rules = rules
+        levels = Array(repeating: .normal, count: rules.count)
+    }
 
     mutating func evaluate(_ data: CarTelemetryData) -> TelemetryWarning {
         var worst = TelemetryWarning.none
-        for (index, rule) in Self.rules.enumerated() {
+        for (index, rule) in rules.enumerated() {
             let level = rule.level(for: data, previous: levels[index])
             levels[index] = level
             if level > worst.level {
@@ -188,6 +285,8 @@ final class TelemetryManager {
     private(set) var isRunning = false
     private(set) var isLiveActivityActive = false
     private(set) var errorMessage: String?
+    /// Verlauf der letzten 60 Sekunden für die Diagramme.
+    private(set) var history = TelemetryHistory()
 
     /// Darstellungsoptionen. Änderungen werden gespeichert und sofort an die
     /// Live Activity übertragen.
@@ -199,9 +298,31 @@ final class TelemetryManager {
         }
     }
 
+    /// Warn- und Warmfahrschwellen. Änderungen wirken sofort.
+    var thresholds: WarningThresholds = TelemetryManager.loadThresholds() {
+        didSet {
+            guard thresholds != oldValue else { return }
+            saveThresholds()
+            applyThresholds()
+        }
+    }
+
+    /// Simulation oder (ab Phase 4) echter OBD2-Adapter.
+    var dataSourceMode: DataSourceMode = TelemetryManager.loadDataSourceMode() {
+        didSet {
+            guard dataSourceMode != oldValue else { return }
+            UserDefaults.standard.set(dataSourceMode.rawValue, forKey: SettingsKey.dataSourceMode)
+            errorMessage = nil
+            if dataSourceMode == .obd2, isRunning {
+                stop()
+            }
+        }
+    }
+
     // Datenverarbeitung
     @ObservationIgnored private var smoother = TelemetrySmoother()
     @ObservationIgnored private var warningEvaluator = WarningEvaluator()
+    @ObservationIgnored private var settingsSyncTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
 
     // Live Activity
@@ -210,13 +331,15 @@ final class TelemetryManager {
     @ObservationIgnored private var activityUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var lastActivityUpdate: ContinuousClock.Instant?
 
-    private nonisolated static let displaySettingsKey = "displaySettings"
     private static let activityUpdateInterval: Duration = .milliseconds(1_500)
     /// Ohne neues Update gilt die Live Activity nach dieser Zeit als veraltet.
     private static let activityStaleInterval: TimeInterval = 15
 
     init() {
+        warningEvaluator = WarningEvaluator(thresholds: thresholds)
         adoptExistingActivities()
+        // Eine übernommene Live Activity erhält sofort die gespeicherten Einstellungen.
+        updateLiveActivity(force: true)
     }
 
     // MARK: Einstellungen
@@ -224,7 +347,7 @@ final class TelemetryManager {
     /// Nutzt die normalen UserDefaults der App, keine App Group.
     private nonisolated static func loadDisplaySettings() -> DisplaySettings {
         guard
-            let data = UserDefaults.standard.data(forKey: displaySettingsKey),
+            let data = UserDefaults.standard.data(forKey: SettingsKey.displaySettings),
             let settings = try? JSONDecoder().decode(DisplaySettings.self, from: data)
         else {
             return DisplaySettings()
@@ -234,10 +357,64 @@ final class TelemetryManager {
 
     private func saveDisplaySettings() {
         guard let data = try? JSONEncoder().encode(displaySettings) else { return }
-        UserDefaults.standard.set(data, forKey: Self.displaySettingsKey)
+        UserDefaults.standard.set(data, forKey: SettingsKey.displaySettings)
+    }
+
+    private nonisolated static func loadThresholds() -> WarningThresholds {
+        guard
+            let data = UserDefaults.standard.data(forKey: SettingsKey.warningThresholds),
+            let thresholds = try? JSONDecoder().decode(WarningThresholds.self, from: data)
+        else {
+            return WarningThresholds()
+        }
+        return thresholds
+    }
+
+    private func saveThresholds() {
+        guard let data = try? JSONEncoder().encode(thresholds) else { return }
+        UserDefaults.standard.set(data, forKey: SettingsKey.warningThresholds)
+    }
+
+    private nonisolated static func loadDataSourceMode() -> DataSourceMode {
+        UserDefaults.standard.string(forKey: SettingsKey.dataSourceMode)
+            .flatMap(DataSourceMode.init(rawValue:)) ?? .simulation
+    }
+
+    /// Bewertet den aktuellen Messwert mit den neuen Schwellen.
+    private func applyThresholds() {
+        warningEvaluator = WarningEvaluator(thresholds: thresholds)
+        if isRunning, connection.isConnected, let current {
+            warning = warningEvaluator.evaluate(current)
+        }
+        // Gebündelt, damit ein Schieberegler nicht dutzende Updates auslöst.
+        settingsSyncTask?.cancel()
+        settingsSyncTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.updateLiveActivity(force: true)
+        }
     }
 
     // MARK: Datenquelle
+
+    /// Start/Stopp-Knopf der Oberfläche, abhängig von der gewählten Quelle.
+    func toggleDataSource() {
+        if isRunning {
+            stop()
+        } else if dataSourceMode == .simulation {
+            startSimulation()
+        } else {
+            errorMessage = "Die Bluetooth-Verbindung zum OBD2-Adapter folgt in Phase 4."
+        }
+    }
+
+    func toggleLiveActivity() {
+        if isLiveActivityActive {
+            endLiveActivity()
+        } else {
+            startLiveActivity()
+        }
+    }
 
     func startSimulation() {
         start(source: MockTelemetryDataSource())
@@ -251,7 +428,8 @@ final class TelemetryManager {
     func start(source: any TelemetryDataSource) {
         streamTask?.cancel()
         smoother = TelemetrySmoother()
-        warningEvaluator = WarningEvaluator()
+        warningEvaluator = WarningEvaluator(thresholds: thresholds)
+        history.clear()
         warning = .none
         errorMessage = nil
         connection = TelemetryConnection(isConnected: false, isSimulated: source.isSimulated)
@@ -315,6 +493,7 @@ final class TelemetryManager {
         connection.isConnected = true
         current = smoothed
         peaks.include(smoothed)
+        history.append(smoothed)
         if newWarning != warning {
             warning = newWarning
         }
@@ -393,7 +572,8 @@ final class TelemetryManager {
             peakBoostPressure: peaks[.boostPressure]?.maximum ?? data.boostPressure,
             connection: connection,
             warning: warning,
-            settings: displaySettings
+            settings: displaySettings,
+            warmOilTemperature: thresholds.warmOilTemperature
         )
         return ActivityContent(
             state: state,

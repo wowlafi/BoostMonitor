@@ -26,6 +26,9 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
         var pressureUnit: PressureUnit = .bar
         var temperatureUnit: TemperatureUnit = .celsius
         var tileLayout: TileLayout = .grid4
+
+        /// Öltemperatur in °C, ab der der Motor als warm gilt.
+        var warmOilTemperature: Double = Theme.warmOilTemperature
     }
 
     /// Bleibt für die gesamte Laufzeit der Live Activity gleich.
@@ -38,7 +41,8 @@ extension CarTelemetryAttributes.ContentState {
         peakBoostPressure: Double,
         connection: TelemetryConnection,
         warning: TelemetryWarning,
-        settings: DisplaySettings = DisplaySettings()
+        settings: DisplaySettings = DisplaySettings(),
+        warmOilTemperature: Double = Theme.warmOilTemperature
     ) {
         self.init(
             boostPressure: data.boostPressure,
@@ -56,7 +60,8 @@ extension CarTelemetryAttributes.ContentState {
             accentTheme: settings.accentTheme,
             pressureUnit: settings.pressureUnit,
             temperatureUnit: settings.temperatureUnit,
-            tileLayout: settings.tileLayout
+            tileLayout: settings.tileLayout,
+            warmOilTemperature: warmOilTemperature
         )
     }
 
