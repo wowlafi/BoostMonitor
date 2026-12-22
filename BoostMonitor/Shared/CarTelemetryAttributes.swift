@@ -4,17 +4,18 @@ import Foundation
 /// Beschreibt die Live Activity. Die Daten fließen ausschließlich lokal über
 /// `ContentState`, es werden weder App Groups noch Push-Nachrichten benötigt.
 struct CarTelemetryAttributes: ActivityAttributes, Sendable {
-    /// Bewusst klein gehalten: nur Zahlen, Bools, ein Enum und ein kurzer Text.
+    /// Bewusst klein gehalten: nur Zahlen, Bools, Enums und ein kurzer Text.
+    /// Messwerte sind `nil`, wenn das Fahrzeug sie nicht liefert.
     struct ContentState: Codable, Hashable, Sendable {
-        var boostPressure: Double
-        var oilPressure: Double
-        var oilTemperature: Double
-        var coolantTemperature: Double
-        var engineRPM: Int
-        var intakeAirTemperature: Double
-        var batteryVoltage: Double
+        var boostPressure: Double?
+        var oilPressure: Double?
+        var oilTemperature: Double?
+        var coolantTemperature: Double?
+        var engineRPM: Int?
+        var intakeAirTemperature: Double?
+        var batteryVoltage: Double?
 
-        var peakBoostPressure: Double
+        var peakBoostPressure: Double?
 
         var isConnected: Bool
         var isSimulated: Bool
@@ -44,14 +45,14 @@ extension CarTelemetryAttributes.ContentState {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        boostPressure = try container.decode(Double.self, forKey: .boostPressure)
-        oilPressure = try container.decode(Double.self, forKey: .oilPressure)
-        oilTemperature = try container.decode(Double.self, forKey: .oilTemperature)
-        coolantTemperature = try container.decode(Double.self, forKey: .coolantTemperature)
-        engineRPM = try container.decode(Int.self, forKey: .engineRPM)
-        intakeAirTemperature = try container.decode(Double.self, forKey: .intakeAirTemperature)
-        batteryVoltage = try container.decode(Double.self, forKey: .batteryVoltage)
-        peakBoostPressure = try container.decode(Double.self, forKey: .peakBoostPressure)
+        boostPressure = try container.decodeIfPresent(Double.self, forKey: .boostPressure)
+        oilPressure = try container.decodeIfPresent(Double.self, forKey: .oilPressure)
+        oilTemperature = try container.decodeIfPresent(Double.self, forKey: .oilTemperature)
+        coolantTemperature = try container.decodeIfPresent(Double.self, forKey: .coolantTemperature)
+        engineRPM = try container.decodeIfPresent(Int.self, forKey: .engineRPM)
+        intakeAirTemperature = try container.decodeIfPresent(Double.self, forKey: .intakeAirTemperature)
+        batteryVoltage = try container.decodeIfPresent(Double.self, forKey: .batteryVoltage)
+        peakBoostPressure = try container.decodeIfPresent(Double.self, forKey: .peakBoostPressure)
         isConnected = try container.decode(Bool.self, forKey: .isConnected)
         isSimulated = try container.decode(Bool.self, forKey: .isSimulated)
         warningLevel = try container.decode(TelemetryWarningLevel.self, forKey: .warningLevel)
@@ -72,7 +73,7 @@ extension CarTelemetryAttributes.ContentState {
 
     init(
         data: CarTelemetryData,
-        peakBoostPressure: Double,
+        peakBoostPressure: Double?,
         connection: TelemetryConnection,
         warning: TelemetryWarning,
         settings: DisplaySettings = DisplaySettings(),
@@ -84,7 +85,7 @@ extension CarTelemetryAttributes.ContentState {
             oilPressure: data.oilPressure,
             oilTemperature: data.oilTemperature,
             coolantTemperature: data.coolantTemperature,
-            engineRPM: Int(data.engineRPM.rounded()),
+            engineRPM: data.engineRPM.map { Int($0.rounded()) },
             intakeAirTemperature: data.intakeAirTemperature,
             batteryVoltage: data.batteryVoltage,
             peakBoostPressure: peakBoostPressure,
@@ -102,14 +103,14 @@ extension CarTelemetryAttributes.ContentState {
         )
     }
 
-    /// Messwert in der Basiseinheit.
-    func value(for metric: TelemetryMetric) -> Double {
+    /// Messwert in der Basiseinheit, `nil` wenn das Fahrzeug ihn nicht liefert.
+    func value(for metric: TelemetryMetric) -> Double? {
         switch metric {
         case .boost: return boostPressure
         case .oilPressure: return oilPressure
         case .oilTemp: return oilTemperature
         case .coolantTemp: return coolantTemperature
-        case .rpm: return Double(engineRPM)
+        case .rpm: return engineRPM.map(Double.init)
         case .intakeTemp: return intakeAirTemperature
         case .voltage: return batteryVoltage
         }

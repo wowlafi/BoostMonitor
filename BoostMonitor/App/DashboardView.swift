@@ -254,6 +254,7 @@ struct DashboardView: View {
         if config.showWarmUpBadge {
             WarmUpBadge(
                 oilTemperature: manager.liveData?.oilTemperature,
+                hasLiveData: manager.liveData != nil,
                 target: manager.thresholds.warmOilTemperature,
                 settings: settings
             )
@@ -273,17 +274,18 @@ struct DashboardView: View {
         guard let live = manager.liveData else { return 0 }
         switch config.shiftLightSource {
         case .engineRPM:
+            guard let rpm = live.engineRPM else { return 0 }
             let start = config.shiftPointRPM * 0.5
-            return (live.engineRPM - start) / (config.shiftPointRPM - start)
+            return (rpm - start) / (config.shiftPointRPM - start)
         case .boostPressure:
-            return live.boostPressure / boostShiftPoint
+            return (live.boostPressure ?? 0) / boostShiftPoint
         }
     }
 
     private var header: some View {
         HStack {
             Label(
-                manager.connection.title,
+                manager.connectionTitle,
                 systemImage: manager.connection.isConnected ? "dot.radiowaves.left.and.right" : "wifi.slash"
             )
             .foregroundStyle(manager.connection.isConnected ? accent : Theme.Colors.textInactive)
@@ -308,6 +310,12 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(manager.warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        if manager.adapterState.isBoostAtSensorLimit {
+            Label("Drucksensor am Limit (255 kPa) – echter Ladedruck kann höher sein", systemImage: "gauge.with.needle")
+                .dashFont(13)
+                .foregroundStyle(Theme.Colors.statusCaution)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         if let errorMessage = manager.errorMessage {
             Button {
@@ -402,7 +410,9 @@ private struct ControlButton: View {
 // MARK: - Warmfahr-Badge
 
 private struct WarmUpBadge: View {
+    /// `nil` ohne Live-Daten oder wenn das Fahrzeug keine Öltemperatur liefert.
     let oilTemperature: Double?
+    let hasLiveData: Bool
     let target: Double
     let settings: DisplaySettings
 
@@ -429,7 +439,9 @@ private struct WarmUpBadge: View {
     }
 
     private var text: String {
-        guard let oilTemperature else { return "Keine Daten" }
+        guard let oilTemperature else {
+            return hasLiveData ? "Öltemperatur n/a" : "Keine Daten"
+        }
         let formatted = settings.formatted(oilTemperature, for: .oilTemp)
         return isWarm ? "Frei – Öl \(formatted)" : "Warmfahren – Öl \(formatted)"
     }

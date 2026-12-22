@@ -64,7 +64,7 @@ struct CarTelemetryLiveActivity: Widget {
                         Image(systemName: display.status.symbolName)
                             .foregroundStyle(display.status.color)
                     }
-                    Text(display.valueText(second) + (second.spec.kind == .temperature ? "°" : ""))
+                    Text(display.compactText(second))
                         .monospacedDigit()
                         .foregroundStyle(display.valueColor(second))
                 }
@@ -148,7 +148,8 @@ private struct TelemetryDisplay {
     }
 
     private var isWarmingUp: Bool {
-        state.oilTemperature < state.warmOilTemperature
+        guard let oilTemperature = state.oilTemperature else { return false }
+        return oilTemperature < state.warmOilTemperature
     }
 
     var statusText: String {
@@ -167,10 +168,18 @@ private struct TelemetryDisplay {
         Typography(style: state.fontStyle, weight: .heavy, scale: .normal).font(size, role)
     }
 
-    /// Ohne aktuelle Daten erscheinen Striche statt alter Zahlen.
+    /// Ohne aktuelle Daten erscheinen Striche statt alter Zahlen, bei Werten, die
+    /// das Fahrzeug nicht liefert, "n/a".
     func valueText(_ metric: TelemetryMetric) -> String {
         guard hasLiveData else { return "––" }
-        return state.displaySettings.formattedValue(state.value(for: metric), for: metric)
+        guard let value = state.value(for: metric) else { return "n/a" }
+        return state.displaySettings.formattedValue(value, for: metric)
+    }
+
+    /// Kurzform für die Dynamic Island, Temperaturen mit Gradzeichen.
+    func compactText(_ metric: TelemetryMetric) -> String {
+        let isTemperature = metric.spec.kind == .temperature && state.value(for: metric) != nil
+        return valueText(metric) + (isTemperature ? "°" : "")
     }
 
     func unitText(_ metric: TelemetryMetric) -> String {
@@ -183,7 +192,7 @@ private struct TelemetryDisplay {
     }
 
     func valueColor(_ metric: TelemetryMetric) -> Color {
-        guard hasLiveData else { return Theme.Colors.textInactive }
+        guard hasLiveData, state.value(for: metric) != nil else { return Theme.Colors.textInactive }
         if isWarned(metric) { return status.color }
         if metric == .oilTemp && isWarmingUp { return Theme.Colors.statusCaution }
         return Theme.Colors.textPrimary

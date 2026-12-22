@@ -16,7 +16,8 @@ struct MetricReading {
     let valueText: String
     let minimumText: String
     let maximumText: String
-    /// Aktueller Wert in der angezeigten Einheit, `nil` ohne Live-Daten.
+    /// Aktueller Wert in der angezeigten Einheit. `nil` ohne Live-Daten oder wenn
+    /// das Fahrzeug den Wert nicht liefert.
     let value: Double?
     /// Bisheriges Maximum in der angezeigten Einheit.
     let peak: Double?
@@ -72,16 +73,18 @@ extension TelemetryManager {
     func reading(for metric: TelemetryMetric) -> MetricReading {
         let settings = displaySettings
         let live = liveData
+        let value = live?[metric]
         let peak = peaks[metric]
         let scale = settings.scale(for: metric)
 
         return MetricReading(
             metric: metric,
             unit: settings.unitSymbol(for: metric),
-            valueText: live.map { settings.formattedValue($0[metric], for: metric) } ?? "––",
+            // "––" = gerade keine Daten, "n/a" = vom Fahrzeug nicht unterstützt.
+            valueText: value.map { settings.formattedValue($0, for: metric) } ?? (live == nil ? "––" : "n/a"),
             minimumText: peak.map { settings.formattedValue($0.minimum, for: metric) } ?? "––",
             maximumText: peak.map { settings.formattedValue($0.maximum, for: metric) } ?? "––",
-            value: live.map { settings.converted($0[metric], for: metric) },
+            value: value.map { settings.converted($0, for: metric) },
             peak: peak.map { settings.converted($0.maximum, for: metric) },
             scale: scale,
             zones: zones(for: metric, scale: scale),

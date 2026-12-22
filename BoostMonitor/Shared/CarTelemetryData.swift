@@ -2,25 +2,26 @@ import Foundation
 
 // MARK: - Messdatensatz
 
-/// Ein vollständiger Satz Messwerte zu einem Zeitpunkt.
+/// Ein Satz Messwerte zu einem Zeitpunkt. `nil` bedeutet: Das Fahrzeug liefert
+/// diesen Wert nicht.
 struct CarTelemetryData: Codable, Hashable, Sendable {
     var timestamp: Date
     /// Relativer Ladedruck in bar (negativ = Unterdruck im Saugrohr).
-    var boostPressure: Double
+    var boostPressure: Double?
     /// Öldruck in bar.
-    var oilPressure: Double
+    var oilPressure: Double?
     /// Öltemperatur in °C.
-    var oilTemperature: Double
+    var oilTemperature: Double?
     /// Wassertemperatur in °C.
-    var coolantTemperature: Double
+    var coolantTemperature: Double?
     /// Motordrehzahl in Umdrehungen pro Minute.
-    var engineRPM: Double
+    var engineRPM: Double?
     /// Ansauglufttemperatur in °C.
-    var intakeAirTemperature: Double
+    var intakeAirTemperature: Double?
     /// Batteriespannung in Volt.
-    var batteryVoltage: Double
+    var batteryVoltage: Double?
 
-    subscript(metric: TelemetryMetric) -> Double {
+    subscript(metric: TelemetryMetric) -> Double? {
         get {
             switch metric {
             case .boost: return boostPressure
@@ -47,7 +48,7 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
 
     /// `false`, sobald ein Messwert NaN oder unendlich ist.
     var isValid: Bool {
-        TelemetryMetric.allCases.allSatisfy { self[$0].isFinite }
+        TelemetryMetric.allCases.allSatisfy { self[$0]?.isFinite ?? true }
     }
 }
 
@@ -81,7 +82,7 @@ struct TelemetryPeaks: Codable, Hashable, Sendable {
 
     mutating func include(_ data: CarTelemetryData) {
         for metric in TelemetryMetric.allCases {
-            let value = data[metric]
+            guard let value = data[metric] else { continue }
             if var peak = values[metric] {
                 peak.include(value)
                 values[metric] = peak

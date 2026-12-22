@@ -9,9 +9,9 @@ enum TelemetryEvent: Sendable {
     case disconnected(reason: String?)
 }
 
-/// Gemeinsame Schnittstelle für Simulator und spätere Bluetooth-Anbindung.
+/// Gemeinsame Schnittstelle für Simulator und Bluetooth-Anbindung.
 ///
-/// Eine CoreBluetooth-Quelle öffnet in `events()` die Verbindung und reicht ihre
+/// Die CoreBluetooth-Quelle öffnet in `events()` die Verbindung und reicht ihre
 /// Delegate-Callbacks über die `Continuation` des Streams weiter. Getrennt wird
 /// in `onTermination`, das beim Abbruch des lesenden Tasks aufgerufen wird.
 protocol TelemetryDataSource: Sendable {
@@ -214,28 +214,21 @@ private struct EngineSimulation {
     }
 
     private func makeSample() -> CarTelemetryData {
-        var data = CarTelemetryData(
+        // Test-Warnungen verfälschen gezielt einen Messwert.
+        let coolantFault = activeFault == .coolantOverheating ? 30.0 : 0
+        let oilPressureFault = activeFault == .lowOilPressure ? 0.3 : 1
+        let voltageFault = activeFault == .lowVoltage ? 2.3 : 0
+
+        return CarTelemetryData(
             timestamp: Date(),
             boostPressure: boost + Self.noise(0.015),
-            oilPressure: oilPressure + Self.noise(0.05),
+            oilPressure: (oilPressure + Self.noise(0.05)) * oilPressureFault,
             oilTemperature: oilTemperature + Self.noise(0.2),
-            coolantTemperature: coolantTemperature + Self.noise(0.2),
+            coolantTemperature: coolantTemperature + Self.noise(0.2) + coolantFault,
             engineRPM: rpm + Self.noise(20),
             intakeAirTemperature: intakeTemperature + Self.noise(0.2),
-            batteryVoltage: 14.2 - load * 0.2 + Self.noise(0.03)
+            batteryVoltage: 14.2 - load * 0.2 + Self.noise(0.03) - voltageFault
         )
-
-        switch activeFault {
-        case .coolantOverheating:
-            data.coolantTemperature += 30
-        case .lowOilPressure:
-            data.oilPressure *= 0.3
-        case .lowVoltage:
-            data.batteryVoltage -= 2.3
-        case nil:
-            break
-        }
-        return data
     }
 
     private static func approach(

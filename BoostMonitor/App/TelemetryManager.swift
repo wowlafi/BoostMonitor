@@ -11,6 +11,10 @@ enum SettingsKey {
     static let warningThresholds = "warningThresholds"
     static let dataSourceMode = "dataSourceMode"
     static let keepDisplayAwake = "keepDisplayAwake"
+    static let ambientPressureFallback = "ambientPressureFallback"
+    static let obd2AdapterID = "obd2AdapterID"
+    static let obd2AdapterName = "obd2AdapterName"
+    static let obd2AutoConnect = "obd2AutoConnect"
     /// Schlüssel aus Phase 3, werden nur noch einmalig übernommen.
     static let shiftLightSource = "shiftLightSource"
     static let shiftPointRPM = "shiftPointRPM"
@@ -27,6 +31,45 @@ enum DataSourceMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .simulation: return "Simulation"
         case .obd2: return "OBD2-Adapter"
+        }
+    }
+}
+
+/// Umgebungsdruck für Fahrzeuge, die ihn nicht selbst melden (PID 0133).
+/// Die Stufen entsprechen der Normatmosphäre in der jeweiligen Höhe.
+enum AmbientPressureFallback: String, CaseIterable, Identifiable, Sendable {
+    case seaLevel
+    case meters300
+    case meters500
+    case meters800
+    case meters1000
+    case meters1500
+    case meters2000
+
+    var id: String { rawValue }
+
+    var bar: Double {
+        switch self {
+        case .seaLevel: return 1.013
+        case .meters300: return 0.978
+        case .meters500: return 0.955
+        case .meters800: return 0.921
+        case .meters1000: return 0.899
+        case .meters1500: return 0.846
+        case .meters2000: return 0.795
+        }
+    }
+
+    var title: String {
+        let pressure = "\(TelemetryMetric.format(bar, digits: 3)) bar"
+        switch self {
+        case .seaLevel: return "\(pressure) (Meereshöhe)"
+        case .meters300: return "\(pressure) (300 m)"
+        case .meters500: return "\(pressure) (500 m)"
+        case .meters800: return "\(pressure) (800 m)"
+        case .meters1000: return "\(pressure) (1000 m)"
+        case .meters1500: return "\(pressure) (1500 m)"
+        case .meters2000: return "\(pressure) (2000 m)"
         }
     }
 }
@@ -127,9 +170,14 @@ struct TelemetrySmoother: Sendable {
     mutating func smooth(_ data: CarTelemetryData) -> CarTelemetryData {
         var result = data
         for metric in TelemetryMetric.allCases {
+            // Ein fehlender Wert bleibt leer, danach beginnt die Glättung neu.
+            guard let value = data[metric] else {
+                averages[metric] = nil
+                continue
+            }
             var average = averages[metric]
                 ?? MovingAverage(windowSize: metric.spec.smoothingWindow)
-            result[metric] = average.add(data[metric])
+            result[metric] = average.add(value)
             averages[metric] = average
         }
         return result
@@ -151,10 +199,11 @@ struct WarningRule: Sendable {
     let caution: Double
     let critical: Double
     let hysteresis: Double
-    let value: @Sendable (CarTelemetryData) -> Double
+    /// `nil`, wenn das Fahrzeug den Wert nicht liefert. Dann gibt es keine Warnung.
+    let value: @Sendable (CarTelemetryData) -> Double?
 
     func level(for data: CarTelemetryData, previous: TelemetryWarningLevel) -> TelemetryWarningLevel {
-        let measured = value(data)
+        guard let measured = value(data) else { return .normal }
         if exceeds(critical, measured: measured, isActive: previous == .critical) {
             return .critical
         }
@@ -186,8 +235,9 @@ struct WarningEvaluator: Sendable {
                 hysteresis: 0.15,
                 value: { data in
                     // Bei stehendem Motor ist fehlender Öldruck normal.
-                    guard data.engineRPM >= WarningLimits.engineRunningRPM else { return 10 }
-                    return data.oilPressure - WarningLimits.minimumOilPressure(rpm: data.engineRPM)
+                    guard let pressure = data.oilPressure, let rpm = data.engineRPM,
+                          rpm >= WarningLimits.engineRunningRPM else { return nil }
+                    return pressure - WarningLimits.minimumOilPressure(rpm: rpm)
                 }
             ),
             WarningRule(
@@ -236,7 +286,11 @@ struct WarningEvaluator: Sendable {
                 caution: WarningLimits.voltageLowCaution,
                 critical: WarningLimits.voltageLowCritical,
                 hysteresis: 0.3,
-                value: { $0.batteryVoltage }
+                value: { data in
+                    // Bei stehendem Motor und beim Anlassen ist weniger Spannung normal.
+                    if let rpm = data.engineRPM, rpm < WarningLimits.engineRunningRPM { return nil }
+                    return data.batteryVoltage
+                }
             ),
             WarningRule(
                 message: "Batteriespannung zu hoch",
@@ -286,6 +340,8 @@ final class TelemetryManager {
     private(set) var errorMessage: String?
     /// Verlauf der letzten 60 Sekunden für die Diagramme.
     private(set) var history = TelemetryHistory()
+    /// Bluetooth-Suche, Verbindung und erkannte Sensoren des OBD2-Adapters.
+    private(set) var adapterState = OBD2BLEDataSource.initialState()
 
     /// Einheiten. Änderungen werden gespeichert und sofort an die
     /// Live Activity übertragen.
@@ -321,17 +377,33 @@ final class TelemetryManager {
         }
     }
 
-    /// Simulation oder (ab Phase 4) echter OBD2-Adapter.
+    /// Umgebungsdruck, falls das Fahrzeug keinen meldet. Wirkt sofort.
+    var ambientFallback: AmbientPressureFallback = TelemetryManager.loadAmbientFallback() {
+        didSet {
+            guard ambientFallback != oldValue else { return }
+            UserDefaults.standard.set(ambientFallback.rawValue, forKey: SettingsKey.ambientPressureFallback)
+            obd2Source.setAmbientFallback(ambientFallback.bar)
+        }
+    }
+
+    /// Simulation oder echter OBD2-Adapter.
     var dataSourceMode: DataSourceMode = TelemetryManager.loadDataSourceMode() {
         didSet {
             guard dataSourceMode != oldValue else { return }
             UserDefaults.standard.set(dataSourceMode.rawValue, forKey: SettingsKey.dataSourceMode)
+            stop()
+            obd2Source.stopScan()
+            // Simulierte und echte Werte dürfen sich nicht vermischen.
+            clearMeasurements()
             errorMessage = nil
-            if dataSourceMode == .obd2, isRunning {
-                stop()
+            if dataSourceMode == .obd2, RememberedAdapter.load() != nil {
+                connectAdapter()
             }
         }
     }
+
+    @ObservationIgnored private let obd2Source: OBD2BLEDataSource
+    @ObservationIgnored private var adapterStateTask: Task<Void, Never>?
 
     // Datenverarbeitung
     @ObservationIgnored private var smoother = TelemetrySmoother()
@@ -350,12 +422,19 @@ final class TelemetryManager {
     private static let activityStaleInterval: TimeInterval = 15
 
     init() {
+        obd2Source = OBD2BLEDataSource(ambientFallback: TelemetryManager.loadAmbientFallback().bar)
         warningEvaluator = WarningEvaluator(thresholds: thresholds)
         // Hält eine aus Phase 3 übernommene Konfiguration sofort fest.
         saveDashboardConfig()
         adoptExistingActivities()
         // Eine übernommene Live Activity erhält sofort die gespeicherten Einstellungen.
         updateLiveActivity(force: true)
+        observeAdapter()
+        if dataSourceMode == .obd2,
+           UserDefaults.standard.bool(forKey: SettingsKey.obd2AutoConnect),
+           RememberedAdapter.load() != nil {
+            connectAdapter()
+        }
     }
 
     // MARK: Einstellungen
@@ -440,6 +519,11 @@ final class TelemetryManager {
             .flatMap(DataSourceMode.init(rawValue:)) ?? .simulation
     }
 
+    private nonisolated static func loadAmbientFallback() -> AmbientPressureFallback {
+        UserDefaults.standard.string(forKey: SettingsKey.ambientPressureFallback)
+            .flatMap(AmbientPressureFallback.init(rawValue:)) ?? .seaLevel
+    }
+
     /// Bewertet den aktuellen Messwert mit den neuen Schwellen.
     private func applyThresholds() {
         warningEvaluator = WarningEvaluator(thresholds: thresholds)
@@ -459,14 +543,65 @@ final class TelemetryManager {
 
     /// Start/Stopp-Knopf der Oberfläche, abhängig von der gewählten Quelle.
     func toggleDataSource() {
-        if isRunning {
-            stop()
-        } else if dataSourceMode == .simulation {
-            startSimulation()
-        } else {
-            errorMessage = "Die Bluetooth-Verbindung zum OBD2-Adapter folgt in Phase 4."
+        switch (dataSourceMode, isRunning) {
+        case (.simulation, true): stop()
+        case (.simulation, false): startSimulation()
+        case (.obd2, true): disconnectAdapter()
+        case (.obd2, false): connectAdapter()
         }
     }
+
+    // MARK: OBD2-Adapter
+
+    /// Verbindungszustand für die Kopfzeile, beim Adapter mit dem aktuellen Schritt.
+    var connectionTitle: String {
+        guard dataSourceMode == .obd2, isRunning, !connection.isConnected else { return connection.title }
+        return adapterState.bluetoothProblem == nil ? adapterState.phase.title : "Bluetooth nicht bereit"
+    }
+
+    func toggleAdapterScan() {
+        if adapterState.isScanning {
+            obd2Source.stopScan()
+        } else {
+            obd2Source.startScan()
+        }
+    }
+
+    /// Verbindet mit dem gewählten oder, ohne Angabe, mit dem gemerkten Adapter.
+    func connectAdapter(_ deviceID: UUID? = nil) {
+        guard let id = deviceID ?? RememberedAdapter.load()?.id else {
+            errorMessage = "Wähle zuerst in den Einstellungen unter „OBD2-Adapter“ deinen Adapter aus."
+            return
+        }
+        UserDefaults.standard.set(true, forKey: SettingsKey.obd2AutoConnect)
+        obd2Source.select(id)
+        start(source: obd2Source)
+    }
+
+    /// Trennt auf Wunsch des Nutzers. Beim nächsten App-Start wird dann nicht
+    /// automatisch verbunden.
+    func disconnectAdapter() {
+        UserDefaults.standard.set(false, forKey: SettingsKey.obd2AutoConnect)
+        stop()
+    }
+
+    private func observeAdapter() {
+        let states = obd2Source.states
+        adapterStateTask = Task { [weak self] in
+            for await state in states {
+                self?.adapterState = state
+            }
+        }
+    }
+
+    private func clearMeasurements() {
+        current = nil
+        history.clear()
+        peaks.reset()
+        updateLiveActivity(force: true)
+    }
+
+    // MARK: Start und Stopp
 
     func toggleLiveActivity() {
         if isLiveActivityActive {
@@ -484,7 +619,7 @@ final class TelemetryManager {
         stop()
     }
 
-    /// Startet eine beliebige Datenquelle, später auch eine CoreBluetooth-Quelle.
+    /// Startet eine beliebige Datenquelle, Simulator oder OBD2-Adapter.
     func start(source: any TelemetryDataSource) {
         streamTask?.cancel()
         smoother = TelemetrySmoother()
@@ -530,6 +665,9 @@ final class TelemetryManager {
     private func handle(_ event: TelemetryEvent) {
         switch event {
         case .connected:
+            // Nach einer Unterbrechung zählen die alten Mittelwerte nicht mehr.
+            smoother = TelemetrySmoother()
+            warningEvaluator = WarningEvaluator(thresholds: thresholds)
             connection.isConnected = true
         case .sample(let raw):
             process(raw)
@@ -537,7 +675,7 @@ final class TelemetryManager {
             connection.isConnected = false
             warning = .none
             if let reason {
-                errorMessage = "Verbindung getrennt: \(reason)"
+                errorMessage = reason
             }
             updateLiveActivity(force: true)
         }
@@ -619,13 +757,13 @@ final class TelemetryManager {
     private func makeActivityContent() -> ActivityContent<CarTelemetryAttributes.ContentState> {
         let data = current ?? CarTelemetryData(
             timestamp: .now,
-            boostPressure: 0,
-            oilPressure: 0,
-            oilTemperature: 0,
-            coolantTemperature: 0,
-            engineRPM: 0,
-            intakeAirTemperature: 0,
-            batteryVoltage: 0
+            boostPressure: nil,
+            oilPressure: nil,
+            oilTemperature: nil,
+            coolantTemperature: nil,
+            engineRPM: nil,
+            intakeAirTemperature: nil,
+            batteryVoltage: nil
         )
         let state = CarTelemetryAttributes.ContentState(
             data: data,

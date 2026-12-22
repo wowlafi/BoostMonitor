@@ -1,0 +1,1138 @@
+import CoreBluetooth
+import Foundation
+
+// MARK: - Zustand für die Oberfläche
+
+/// Ein bei der Suche gefundenes oder gemerktes Bluetooth-Gerät.
+struct OBD2Device: Hashable, Identifiable, Sendable {
+    let id: UUID
+    var name: String
+    /// Signalstärke in dBm, `nil` beim gemerkten, noch nicht gefundenen Adapter.
+    var signalStrength: Int?
+    var isCompatible: Bool
+}
+
+/// Ergebnis der Sensorerkennung für eine Zeile der Übersicht.
+struct OBD2SensorStatus: Hashable, Identifiable, Sendable {
+    let title: String
+    /// Abfrage, zum Beispiel "010B".
+    let request: String
+    let isSupported: Bool
+
+    var id: String { title }
+}
+
+enum OBD2Phase: Hashable, Sendable {
+    case idle
+    case connecting
+    case preparingAdapter
+    case detectingVehicle
+    case waitingForVehicle
+    case live
+
+    var title: String {
+        switch self {
+        case .idle: return "Nicht verbunden"
+        case .connecting: return "Verbinde mit Adapter …"
+        case .preparingAdapter: return "Adapter wird eingerichtet …"
+        case .detectingVehicle: return "Fahrzeug wird erkannt …"
+        case .waitingForVehicle: return "Warte auf Zündung"
+        case .live: return "Verbunden"
+        }
+    }
+}
+
+struct OBD2AdapterState: Hashable, Sendable {
+    var phase: OBD2Phase = .idle
+    var isScanning = false
+    /// Grund, warum Bluetooth gerade nicht nutzbar ist.
+    var bluetoothProblem: String?
+    var devices: [OBD2Device] = []
+    /// Adapter, zu dem eine Verbindung besteht oder aufgebaut wird.
+    var activeDeviceID: UUID?
+    /// Zuletzt gemessene Batteriespannung, während auf die Zündung gewartet wird.
+    var standbyVoltage: Double?
+    /// Leer, solange noch kein Fahrzeug erkannt wurde.
+    var sensors: [OBD2SensorStatus] = []
+    /// Der Drucksensor ist gerade am Anschlag, der wahre Ladedruck kann höher sein.
+    var isBoostAtSensorLimit = false
+    /// Der Sensoranschlag wurde seit der Fahrzeugerkennung mindestens einmal erreicht.
+    var hasReachedSensorLimit = false
+    var isLikelyNaturallyAspirated = false
+}
+
+/// Der zuletzt erfolgreich verbundene Adapter in den normalen UserDefaults.
+struct RememberedAdapter: Sendable {
+    let id: UUID
+    let name: String
+
+    static func load() -> RememberedAdapter? {
+        let defaults = UserDefaults.standard
+        guard let id = defaults.string(forKey: SettingsKey.obd2AdapterID).flatMap(UUID.init(uuidString:)) else {
+            return nil
+        }
+        return RememberedAdapter(id: id, name: defaults.string(forKey: SettingsKey.obd2AdapterName) ?? "OBD2-Adapter")
+    }
+
+    func save() {
+        UserDefaults.standard.set(id.uuidString, forKey: SettingsKey.obd2AdapterID)
+        UserDefaults.standard.set(name, forKey: SettingsKey.obd2AdapterName)
+    }
+}
+
+// MARK: - Bekannte Adapter
+
+private enum KnownAdapters {
+    static let services: Set<String> = [
+        "FFF0",
+        "FFE0",
+        "18F0",
+        "E7810A71-73AE-499D-8C15-FAA9AEF0C3F2",
+        "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
+    ]
+
+    /// Reine Sende-Characteristics dieser Dienste, sie werden zuerst probiert.
+    static let preferredWrites: Set<String> = [
+        "FFF2",
+        "2AF1",
+        "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"
+    ]
+
+    /// Allgemeine Bluetooth-Dienste ohne serielle Schnittstelle.
+    static let ignoredServices: Set<String> = ["1800", "1801", "180A", "180F"]
+
+    private static let nameParts = [
+        "OBD", "ELM", "VLINK", "V-LINK", "VGATE", "ICAR", "VEEPEAK", "VIECAR",
+        "KONNWEI", "LELINK", "CARISTA", "CARLY", "UNICARSCAN", "KIWI"
+    ]
+
+    /// Kurzform für 16-Bit-Dienste, die ausgeschrieben gemeldet werden.
+    static func normalized(_ uuid: CBUUID) -> String {
+        let text = uuid.uuidString.uppercased()
+        if text.count == 36, text.hasPrefix("0000"), text.hasSuffix("-0000-1000-8000-00805F9B34FB") {
+            return String(text.dropFirst(4).prefix(4))
+        }
+        return text
+    }
+
+    static func matches(name: String?, services advertised: [CBUUID]) -> Bool {
+        if advertised.contains(where: { services.contains(normalized($0)) }) { return true }
+        guard let name = name?.uppercased() else { return false }
+        return nameParts.contains { name.contains($0) }
+    }
+}
+
+/// Serielle Verbindung: eine Characteristic zum Senden, eine zum Empfangen.
+private struct SerialChannel {
+    let write: CBCharacteristic
+    let notify: CBCharacteristic
+    let writeType: CBCharacteristicWriteType
+}
+
+// MARK: - Datenquelle
+
+/// Liest Messwerte über einen Bluetooth-LE-Adapter mit ELM327-Befehlssatz.
+///
+/// Der gesamte veränderliche Zustand wird ausschließlich auf `queue` benutzt.
+/// CoreBluetooth ruft auch seine Delegate-Methoden auf dieser Queue auf, darum
+/// ist `@unchecked Sendable` hier zulässig.
+final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendable {
+    private struct Session {
+        let id: UUID
+        let continuation: AsyncStream<TelemetryEvent>.Continuation
+    }
+
+    private enum Reply {
+        case text(String)
+        case timeout
+    }
+
+    private struct Command {
+        let id = UUID()
+        let text: String
+        let timeout: TimeInterval
+        /// Prüft, ob eine Antwort zu diesem Befehl gehört.
+        let accepts: (String) -> Bool
+        let completion: (Reply) -> Void
+    }
+
+    /// Eine Abfrage im Live-Betrieb.
+    private enum PollItem {
+        case standard(StandardPID)
+        case custom(CustomPIDDefinition)
+        case adapterVoltage
+
+        var key: String {
+            switch self {
+            case .standard(let pid): return pid.request
+            case .custom(let definition): return definition.id.uuidString
+            case .adapterVoltage: return "ATRV"
+            }
+        }
+    }
+
+    private static let restoreIdentifier = "BoostMonitor.OBD2Central"
+    private static let scanDuration: TimeInterval = 30
+    private static let setupTimeout: TimeInterval = 15
+    /// Die Protokollsuche des Adapters kann bei älteren Autos lange dauern.
+    private static let protocolSearchTimeout: TimeInterval = 20
+    private static let liveTimeout: TimeInterval = 2
+    /// So viele Fehlversuche in Folge, dann gilt ein Einzelwert als ausgefallen.
+    private static let itemFailureLimit = 5
+    private static let vehicleSilenceLimit = 6
+    private static let maximumBufferLength = 4_096
+
+    let isSimulated = false
+    /// Meldet jede Zustandsänderung, gedacht für genau einen Empfänger.
+    let states: AsyncStream<OBD2AdapterState>
+
+    private let queue = DispatchQueue(label: "BoostMonitor.OBD2", qos: .userInitiated)
+    private let stateContinuation: AsyncStream<OBD2AdapterState>.Continuation
+
+    // Bluetooth
+    private var central: CBCentralManager?
+    private var peripherals: [UUID: CBPeripheral] = [:]
+    private var peripheral: CBPeripheral?
+    private var targetID: UUID?
+    private var session: Session?
+    private var state: OBD2AdapterState
+    private var wantsScan = false
+    private var scanTimer: DispatchWorkItem?
+
+    // Verbindung zum aktuellen Gerät
+    /// Wird bei jedem Verbindungsabbruch erhöht und macht alte Zeitgeber ungültig.
+    private var linkID = 0
+    private var setupTimer: DispatchWorkItem?
+    private var undiscoveredServices = 0
+    private var channels: [SerialChannel] = []
+    private var channelIndex = 0
+    private var channel: SerialChannel?
+    private var isAwaitingNotifications = false
+
+    // Befehle
+    private var pendingCommands: [Command] = []
+    private var activeCommand: Command?
+    private var commandTimer: DispatchWorkItem?
+    private var receiveBuffer = ""
+
+    // Fahrzeug
+    private var profile: VehicleProfile
+    private var ambientFallback: Double
+    private var fastItems: [PollItem] = []
+    private var slowItems: [PollItem] = []
+    private var slowIndex = 0
+    private var cycleCount = 0
+    private var values: [String: Double] = [:]
+    private var failures: [String: Int] = [:]
+    private var silence = 0
+    private var aspiration = AspirationDetector()
+    private var waitingSince = 0.0
+    private var lastVehicleAttempt = 0.0
+    private var standbyTimeouts = 0
+
+    init(ambientFallback: Double, profile: VehicleProfile = .standard) {
+        self.ambientFallback = ambientFallback
+        self.profile = profile
+        state = Self.initialState()
+        (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        super.init()
+    }
+
+    /// Enthält den gemerkten Adapter, noch ohne Bluetooth zu benutzen.
+    static func initialState() -> OBD2AdapterState {
+        var state = OBD2AdapterState()
+        if let adapter = RememberedAdapter.load() {
+            state.devices = [OBD2Device(id: adapter.id, name: adapter.name, signalStrength: nil, isCompatible: true)]
+        }
+        return state
+    }
+
+    // MARK: Steuerung (von jedem Thread aus aufrufbar)
+
+    /// Verbindet mit dem ausgewählten, sonst mit dem gemerkten Adapter. Die
+    /// Verbindung endet, sobald der lesende Task abgebrochen wird.
+    func events() -> AsyncStream<TelemetryEvent> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+            let id = UUID()
+            continuation.onTermination = { [weak self] _ in
+                self?.queue.async { [weak self] in self?.endSession(id) }
+            }
+            queue.async {
+                self.beginSession(Session(id: id, continuation: continuation))
+            }
+        }
+    }
+
+    /// Legt fest, mit welchem Gerät sich der nächste Aufruf von `events()` verbindet.
+    func select(_ deviceID: UUID) {
+        queue.async { self.targetID = deviceID }
+    }
+
+    func startScan() {
+        queue.async {
+            self.wantsScan = true
+            self.scanIfPossible()
+        }
+    }
+
+    func stopScan() {
+        queue.async { self.endScan() }
+    }
+
+    func setAmbientFallback(_ bar: Double) {
+        queue.async { self.ambientFallback = bar }
+    }
+
+    // MARK: Zustand
+
+    private func updateState(_ change: (inout OBD2AdapterState) -> Void) {
+        let previous = state
+        change(&state)
+        if state != previous {
+            stateContinuation.yield(state)
+        }
+    }
+
+    /// Meldet das Ende gültiger Messwerte genau einmal.
+    private func setPhase(_ phase: OBD2Phase) {
+        let wasLive = state.phase == .live
+        updateState {
+            $0.phase = phase
+            if phase != .live { $0.isBoostAtSensorLimit = false }
+            if phase != .waitingForVehicle { $0.standbyVoltage = nil }
+        }
+        if wasLive, phase != .live {
+            session?.continuation.yield(.disconnected(reason: nil))
+        }
+    }
+
+    // MARK: Sitzung
+
+    private func beginSession(_ newSession: Session) {
+        dropPeripheral()
+        session = newSession
+        if targetID == nil {
+            targetID = RememberedAdapter.load()?.id
+        }
+        updateState {
+            $0.sensors = []
+            $0.hasReachedSensorLimit = false
+            $0.isLikelyNaturallyAspirated = false
+        }
+        setPhase(.connecting)
+        connectToTarget()
+    }
+
+    private func endSession(_ id: UUID) {
+        guard session?.id == id else { return }
+        session = nil
+        dropPeripheral()
+        setPhase(.idle)
+        updateState { $0.activeDeviceID = nil }
+    }
+
+    /// Beendet die Sitzung mit einer Fehlermeldung, ohne neue Verbindungsversuche.
+    private func failSession(_ reason: String) {
+        guard let session else { return }
+        session.continuation.yield(.disconnected(reason: reason))
+        session.continuation.finish()
+        endSession(session.id)
+    }
+
+    private func dropPeripheral() {
+        resetLink()
+        if let peripheral {
+            self.peripheral = nil
+            central?.cancelPeripheralConnection(peripheral)
+        }
+    }
+
+    /// Verwirft alles, was zur aktuellen Verbindung gehört.
+    private func resetLink() {
+        linkID += 1
+        setupTimer?.cancel()
+        setupTimer = nil
+        commandTimer?.cancel()
+        commandTimer = nil
+        activeCommand = nil
+        pendingCommands = []
+        receiveBuffer = ""
+        undiscoveredServices = 0
+        channels = []
+        channelIndex = 0
+        channel = nil
+        isAwaitingNotifications = false
+        values = [:]
+        failures = [:]
+        silence = 0
+    }
+
+    /// Führt `action` später aus, sofern die Verbindung bis dahin bestehen bleibt.
+    @discardableResult
+    private func schedule(after delay: TimeInterval, _ action: @escaping () -> Void) -> DispatchWorkItem {
+        let expectedLink = linkID
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.linkID == expectedLink else { return }
+            action()
+        }
+        queue.asyncAfter(deadline: .now() + delay, execute: item)
+        return item
+    }
+
+    private func startSetupTimer() {
+        setupTimer?.cancel()
+        setupTimer = schedule(after: Self.setupTimeout) { self.restartLink() }
+    }
+
+    // MARK: Bluetooth
+
+    private func ensureCentral() -> CBCentralManager {
+        if let central { return central }
+        let manager = CBCentralManager(
+            delegate: self,
+            queue: queue,
+            // Damit iOS die App nach einem Speicherabbruch im Hintergrund fortsetzen kann.
+            options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier]
+        )
+        central = manager
+        return manager
+    }
+
+    private func scanIfPossible() {
+        let central = ensureCentral()
+        guard wantsScan, central.state == .poweredOn else { return }
+
+        // Ohne Dienstfilter, weil viele Adapter ihre Dienste nicht ankündigen.
+        central.scanForPeripherals(withServices: nil, options: nil)
+        let keptIDs = [state.activeDeviceID, RememberedAdapter.load()?.id]
+        updateState {
+            $0.isScanning = true
+            $0.devices.removeAll { !keptIDs.contains($0.id) }
+        }
+        scanTimer?.cancel()
+        let timer = DispatchWorkItem { [weak self] in self?.endScan() }
+        scanTimer = timer
+        queue.asyncAfter(deadline: .now() + Self.scanDuration, execute: timer)
+    }
+
+    private func endScan() {
+        wantsScan = false
+        scanTimer?.cancel()
+        scanTimer = nil
+        if let central, central.state == .poweredOn, central.isScanning {
+            central.stopScan()
+        }
+        updateState { $0.isScanning = false }
+    }
+
+    private func connectToTarget() {
+        guard session != nil else { return }
+        guard let targetID else {
+            failSession("Es ist noch kein Adapter ausgewählt.")
+            return
+        }
+        updateState { $0.activeDeviceID = targetID }
+
+        let central = ensureCentral()
+        guard central.state == .poweredOn, peripheral == nil else { return }
+
+        guard let found = peripherals[targetID]
+            ?? central.retrievePeripherals(withIdentifiers: [targetID]).first else {
+            // iOS kennt das Gerät nicht mehr. Sobald die Suche es findet, wird verbunden.
+            wantsScan = true
+            scanIfPossible()
+            return
+        }
+        peripherals[targetID] = found
+        peripheral = found
+        found.delegate = self
+        // Der Verbindungswunsch läuft nicht ab und gilt auch im Hintergrund.
+        central.connect(found, options: nil)
+    }
+
+    /// Trennt und verbindet neu. Der neue Versuch startet in `didDisconnectPeripheral`.
+    private func restartLink() {
+        resetLink()
+        setPhase(.connecting)
+        if let peripheral {
+            central?.cancelPeripheralConnection(peripheral)
+        }
+    }
+
+    // MARK: Serielle Schnittstelle finden
+
+    private func collectChannels(of peripheral: CBPeripheral) {
+        var known: [SerialChannel] = []
+        var other: [SerialChannel] = []
+
+        for service in peripheral.services ?? [] {
+            let serviceID = KnownAdapters.normalized(service.uuid)
+            guard !KnownAdapters.ignoredServices.contains(serviceID) else { continue }
+
+            let characteristics = service.characteristics ?? []
+            let readable = characteristics.filter {
+                $0.properties.contains(.notify) || $0.properties.contains(.indicate)
+            }
+            var found: [SerialChannel] = []
+            for notify in readable {
+                for write in characteristics {
+                    if write.properties.contains(.writeWithoutResponse) {
+                        found.append(SerialChannel(write: write, notify: notify, writeType: .withoutResponse))
+                    }
+                    if write.properties.contains(.write) {
+                        found.append(SerialChannel(write: write, notify: notify, writeType: .withResponse))
+                    }
+                }
+            }
+            func isPreferred(_ channel: SerialChannel) -> Bool {
+                KnownAdapters.preferredWrites.contains(KnownAdapters.normalized(channel.write.uuid))
+            }
+            found = found.filter(isPreferred) + found.filter { !isPreferred($0) }
+
+            if KnownAdapters.services.contains(serviceID) {
+                known += found
+            } else {
+                other += found
+            }
+        }
+        channels = Array((known + other).prefix(12))
+        openChannel(0)
+    }
+
+    /// Probiert die möglichen Schnittstellen der Reihe nach durch.
+    private func openChannel(_ index: Int) {
+        guard let peripheral else { return }
+        guard channels.indices.contains(index) else {
+            if RememberedAdapter.load()?.id == peripheral.identifier {
+                // Der Adapter hat schon funktioniert, vermutlich hängt er nur.
+                setupTimer?.cancel()
+                setupTimer = schedule(after: 3) { self.restartLink() }
+            } else {
+                failSession("„\(deviceName(peripheral))“ antwortet nicht wie ein ELM327-Adapter.")
+            }
+            return
+        }
+
+        let next = channels[index]
+        channelIndex = index
+        channel = next
+        receiveBuffer = ""
+        startSetupTimer()
+
+        if next.notify.isNotifying {
+            initializeAdapter()
+        } else {
+            isAwaitingNotifications = true
+            peripheral.setNotifyValue(true, for: next.notify)
+        }
+    }
+
+    private func deviceName(_ peripheral: CBPeripheral) -> String {
+        state.devices.first { $0.id == peripheral.identifier }?.name ?? peripheral.name ?? "OBD2-Adapter"
+    }
+
+    // MARK: Befehlswarteschlange
+
+    private func send(
+        _ text: String,
+        timeout: TimeInterval,
+        accepts: @escaping (String) -> Bool,
+        completion: @escaping (Reply) -> Void
+    ) {
+        pendingCommands.append(Command(text: text, timeout: timeout, accepts: accepts, completion: completion))
+        sendNextCommand()
+    }
+
+    private func sendAdapterCommand(
+        _ text: String,
+        timeout: TimeInterval = OBD2BLEDataSource.liveTimeout,
+        completion: @escaping (Reply) -> Void
+    ) {
+        send(
+            text,
+            timeout: timeout,
+            accepts: {
+                !OBD2HexParser.cleanedLines($0, command: text).isEmpty && !OBD2HexParser.containsVehicleData($0)
+            },
+            completion: completion
+        )
+    }
+
+    /// `nil` bedeutet Zeitüberschreitung.
+    private func sendRequest(
+        _ request: String,
+        timeout: TimeInterval = OBD2BLEDataSource.liveTimeout,
+        completion: @escaping (OBD2Response?) -> Void
+    ) {
+        send(
+            request,
+            timeout: timeout,
+            accepts: { OBD2HexParser.response($0, to: request) != .unrelated },
+            completion: { reply in
+                switch reply {
+                case .text(let raw): completion(OBD2HexParser.response(raw, to: request))
+                case .timeout: completion(nil)
+                }
+            }
+        )
+    }
+
+    /// Sendet erst, wenn der vorige Befehl beantwortet oder abgelaufen ist.
+    private func sendNextCommand() {
+        guard activeCommand == nil, !pendingCommands.isEmpty, let peripheral, let channel else { return }
+
+        let command = pendingCommands.removeFirst()
+        activeCommand = command
+        receiveBuffer = ""
+        commandTimer = schedule(after: command.timeout) {
+            guard self.activeCommand?.id == command.id else { return }
+            self.finishCommand(.timeout)
+        }
+
+        let bytes = Data((command.text + "\r").utf8)
+        let chunkSize = max(min(peripheral.maximumWriteValueLength(for: channel.writeType), 20), 1)
+        for start in stride(from: 0, to: bytes.count, by: chunkSize) {
+            let chunk = bytes.subdata(in: start..<min(start + chunkSize, bytes.count))
+            peripheral.writeValue(chunk, for: channel.write, type: channel.writeType)
+        }
+    }
+
+    private func finishCommand(_ reply: Reply) {
+        guard let command = activeCommand else { return }
+        commandTimer?.cancel()
+        commandTimer = nil
+        activeCommand = nil
+        receiveBuffer = ""
+        command.completion(reply)
+        sendNextCommand()
+    }
+
+    /// Setzt die Bluetooth-Pakete zusammen, bis das Prompt-Zeichen `>` kommt.
+    private func receive(_ data: Data) {
+        receiveBuffer += String(decoding: data, as: UTF8.self)
+        if receiveBuffer.count > Self.maximumBufferLength {
+            receiveBuffer = String(receiveBuffer.suffix(Self.maximumBufferLength / 2))
+        }
+        while let prompt = receiveBuffer.firstIndex(of: ">") {
+            let answer = String(receiveBuffer[..<prompt])
+            receiveBuffer = String(receiveBuffer[receiveBuffer.index(after: prompt)...])
+            // Verspätete Antworten früherer Befehle werden verworfen.
+            if let command = activeCommand, command.accepts(answer) {
+                finishCommand(.text(answer))
+            }
+        }
+    }
+
+    // MARK: Adapter einrichten
+
+    private func initializeAdapter() {
+        setupTimer?.cancel()
+        setupTimer = nil
+        setPhase(.preparingAdapter)
+
+        sendAdapterCommand("ATZ", timeout: 4) { resetReply in
+            // Manche Adapter schicken nach dem Neustart noch Text hinterher.
+            self.schedule(after: 0.3) {
+                self.sendAdapterCommand("ATE0") { echoReply in
+                    if case .timeout = resetReply, case .timeout = echoReply {
+                        self.openChannel(self.channelIndex + 1)
+                    } else {
+                        self.sendSetupCommands(["ATL0", "ATS0", "ATH0", "ATSP0"])
+                    }
+                }
+            }
+        }
+    }
+
+    /// Einzelne unbekannte Befehle sind unkritisch, der Parser gleicht sie aus.
+    private func sendSetupCommands(_ commands: [String]) {
+        guard let command = commands.first else {
+            rememberAdapter()
+            detectVehicle()
+            return
+        }
+        sendAdapterCommand(command) { _ in
+            self.sendSetupCommands(Array(commands.dropFirst()))
+        }
+    }
+
+    private func rememberAdapter() {
+        guard let peripheral else { return }
+        RememberedAdapter(id: peripheral.identifier, name: deviceName(peripheral)).save()
+    }
+
+    // MARK: Fahrzeug erkennen
+
+    private func detectVehicle() {
+        setPhase(.detectingVehicle)
+        attemptDetection { self.waitForVehicle() }
+    }
+
+    /// Fragt die Bitmasken ab. Ohne Antwort auf `0100` wird `failed` aufgerufen.
+    private func attemptDetection(failed: @escaping () -> Void) {
+        lastVehicleAttempt = ProcessInfo.processInfo.systemUptime
+        sendRequest(OBD2HexParser.supportMaskRequest(base: 0x00), timeout: Self.protocolSearchTimeout) { response in
+            guard case .data(let payloads) = response else {
+                failed()
+                return
+            }
+            let supported = OBD2HexParser.supportedPIDs(in: payloads, base: 0x00)
+            self.setPhase(.detectingVehicle)
+            self.readSupportMasks(Array(OBD2HexParser.supportMaskBases.dropFirst()), supported: supported)
+        }
+    }
+
+    private func readSupportMasks(_ bases: [UInt8], supported: Set<UInt8>) {
+        guard let base = bases.first else {
+            checkAdapterVoltage(supported: supported)
+            return
+        }
+        sendRequest(OBD2HexParser.supportMaskRequest(base: base), timeout: 5) { response in
+            var result = supported
+            if case .data(let payloads) = response {
+                result.formUnion(OBD2HexParser.supportedPIDs(in: payloads, base: base))
+            }
+            self.readSupportMasks(Array(bases.dropFirst()), supported: result)
+        }
+    }
+
+    private func checkAdapterVoltage(supported: Set<UInt8>) {
+        sendAdapterCommand("ATRV") { reply in
+            var hasAdapterVoltage = false
+            if case .text(let raw) = reply {
+                hasAdapterVoltage = OBD2HexParser.adapterVoltage(raw) != nil
+            }
+            self.startLiveData(supported: supported, hasAdapterVoltage: hasAdapterVoltage)
+        }
+    }
+
+    private func startLiveData(supported: Set<UInt8>, hasAdapterVoltage: Bool) {
+        let customMetrics = Set(profile.customPIDs.map(\.metric))
+
+        func isUsable(_ pid: StandardPID, for metric: TelemetryMetric) -> Bool {
+            supported.contains(pid.rawValue) && !customMetrics.contains(metric)
+        }
+
+        fastItems = []
+        slowItems = []
+        // Der Umgebungsdruck steht vorn, damit schon der erste Ladedruck stimmt.
+        if supported.contains(StandardPID.ambientPressure.rawValue) {
+            slowItems.append(.standard(.ambientPressure))
+        }
+        if isUsable(.engineRPM, for: .rpm) { fastItems.append(.standard(.engineRPM)) }
+        if isUsable(.manifoldPressure, for: .boost) { fastItems.append(.standard(.manifoldPressure)) }
+        if isUsable(.coolantTemperature, for: .coolantTemp) { slowItems.append(.standard(.coolantTemperature)) }
+        if isUsable(.oilTemperature, for: .oilTemp) { slowItems.append(.standard(.oilTemperature)) }
+        if isUsable(.intakeAirTemperature, for: .intakeTemp) { slowItems.append(.standard(.intakeAirTemperature)) }
+        if !customMetrics.contains(.voltage) {
+            if hasAdapterVoltage {
+                slowItems.append(.adapterVoltage)
+            } else if supported.contains(StandardPID.controlModuleVoltage.rawValue) {
+                slowItems.append(.standard(.controlModuleVoltage))
+            }
+        }
+        for definition in profile.customPIDs {
+            switch definition.metric {
+            case .boost, .oilPressure, .rpm: fastItems.append(.custom(definition))
+            case .oilTemp, .coolantTemp, .intakeTemp, .voltage: slowItems.append(.custom(definition))
+            }
+        }
+
+        values = [:]
+        failures = [:]
+        silence = 0
+        slowIndex = 0
+        cycleCount = 0
+        aspiration = AspirationDetector()
+
+        // Der erste Durchlauf liest alle Werte, danach beginnt die Anzeige.
+        poll(slowItems + fastItems) {
+            self.publishSensors(supported: supported, hasAdapterVoltage: hasAdapterVoltage)
+            self.setPhase(.live)
+            self.session?.continuation.yield(.connected)
+            self.publishSample()
+            self.runCycle()
+        }
+    }
+
+    private func publishSensors(supported: Set<UInt8>, hasAdapterVoltage: Bool) {
+        func status(_ metric: TelemetryMetric) -> OBD2SensorStatus {
+            if let definition = profile.customPIDs.first(where: { $0.metric == metric }) {
+                return OBD2SensorStatus(
+                    title: metric.title,
+                    request: definition.request,
+                    isSupported: values[PollItem.custom(definition).key] != nil
+                )
+            }
+            func standard(_ pid: StandardPID) -> OBD2SensorStatus {
+                OBD2SensorStatus(
+                    title: metric.title,
+                    request: pid.request,
+                    isSupported: supported.contains(pid.rawValue)
+                )
+            }
+            switch metric {
+            case .boost: return standard(.manifoldPressure)
+            case .oilPressure:
+                return OBD2SensorStatus(title: metric.title, request: "kein Standard-PID", isSupported: false)
+            case .oilTemp: return standard(.oilTemperature)
+            case .coolantTemp: return standard(.coolantTemperature)
+            case .rpm: return standard(.engineRPM)
+            case .intakeTemp: return standard(.intakeAirTemperature)
+            case .voltage:
+                return hasAdapterVoltage
+                    ? OBD2SensorStatus(title: metric.title, request: "ATRV", isSupported: true)
+                    : standard(.controlModuleVoltage)
+            }
+        }
+
+        let ambient = OBD2SensorStatus(
+            title: "Umgebungsdruck",
+            request: StandardPID.ambientPressure.request,
+            isSupported: supported.contains(StandardPID.ambientPressure.rawValue)
+        )
+        updateState { $0.sensors = TelemetryMetric.allCases.map(status) + [ambient] }
+    }
+
+    // MARK: Auf Zündung warten
+
+    private func waitForVehicle() {
+        setPhase(.waitingForVehicle)
+        values = [:]
+        waitingSince = ProcessInfo.processInfo.systemUptime
+        standbyTimeouts = 0
+        checkStandby()
+    }
+
+    /// Die Spannungsabfrage beantwortet der Adapter selbst. Das Auto wird nach einer
+    /// Minute nur noch selten angesprochen, damit die Steuergeräte einschlafen können.
+    private func checkStandby() {
+        sendAdapterCommand("ATRV") { reply in
+            var voltage: Double?
+            switch reply {
+            case .timeout:
+                self.standbyTimeouts += 1
+                if self.standbyTimeouts >= 3 {
+                    self.restartLink()
+                    return
+                }
+            case .text(let raw):
+                self.standbyTimeouts = 0
+                voltage = OBD2HexParser.adapterVoltage(raw)
+            }
+            self.updateState { $0.standbyVoltage = voltage }
+
+            let now = ProcessInfo.processInfo.systemUptime
+            let isCharging = (voltage ?? 0) >= 13
+            let interval: TimeInterval = isCharging || now - self.waitingSince < 60 ? 5 : 30
+            let checkAgain = {
+                _ = self.schedule(after: 5) { self.checkStandby() }
+            }
+            if now - self.lastVehicleAttempt >= interval {
+                self.attemptDetection(failed: checkAgain)
+            } else {
+                checkAgain()
+            }
+        }
+    }
+
+    // MARK: Live-Betrieb
+
+    /// Drehzahl und Ladedruck in jedem Durchlauf, von den trägen Werten jeweils
+    /// einer in jedem zweiten Durchlauf.
+    private func runCycle() {
+        var items = fastItems
+        if !slowItems.isEmpty, cycleCount.isMultiple(of: 2) || fastItems.isEmpty {
+            items.append(slowItems[slowIndex % slowItems.count])
+            slowIndex = (slowIndex + 1) % slowItems.count
+        }
+        cycleCount += 1
+
+        poll(items) {
+            self.publishSample()
+            // Lässt der Bluetooth-Queue Luft und bremst Adapter ohne schnelle Werte.
+            self.schedule(after: self.fastItems.isEmpty ? 0.5 : 0.01) { self.runCycle() }
+        }
+    }
+
+    private func poll(_ items: [PollItem], completion: @escaping () -> Void) {
+        guard silence < Self.vehicleSilenceLimit else {
+            waitForVehicle()
+            return
+        }
+        guard let item = items.first else {
+            completion()
+            return
+        }
+        read(item) {
+            self.poll(Array(items.dropFirst()), completion: completion)
+        }
+    }
+
+    private func read(_ item: PollItem, completion: @escaping () -> Void) {
+        func request(_ text: String, decode: @escaping ([[UInt8]]) -> Double?) {
+            sendRequest(text) { response in
+                var value: Double?
+                switch response {
+                case .data(let payloads):
+                    value = decode(payloads)
+                    self.silence = 0
+                case .rejected:
+                    // Auch ein "Nein" des Steuergeräts beweist, dass das Auto wach ist.
+                    self.silence = 0
+                case nil:
+                    self.silence += 2
+                default:
+                    self.silence += 1
+                }
+                self.store(value, for: item)
+                completion()
+            }
+        }
+
+        switch item {
+        case .adapterVoltage:
+            sendAdapterCommand("ATRV") { reply in
+                switch reply {
+                case .timeout:
+                    self.silence += 2
+                    self.store(nil, for: item)
+                case .text(let raw):
+                    // Der Adapter antwortet auch bei stummem Auto, das zählt nur ohne Fahrzeugwerte.
+                    self.store(OBD2HexParser.adapterVoltage(raw), for: item)
+                    if !self.hasVehicleItems { self.silence = 0 }
+                }
+                completion()
+            }
+        case .standard(let pid):
+            request(pid.request) { OBD2HexParser.value(of: pid, in: $0) }
+        case .custom(let definition):
+            request(definition.request) { payloads in
+                payloads.lazy.compactMap { definition.decode($0) }.first
+            }
+        }
+    }
+
+    private var hasVehicleItems: Bool {
+        (fastItems + slowItems).contains {
+            if case .adapterVoltage = $0 { return false }
+            return true
+        }
+    }
+
+    /// Kurze Aussetzer überbrückt der letzte Wert, danach gilt er als nicht verfügbar.
+    private func store(_ value: Double?, for item: PollItem) {
+        if let value {
+            values[item.key] = value
+            failures[item.key] = 0
+        } else {
+            let count = (failures[item.key] ?? 0) + 1
+            failures[item.key] = count
+            if count >= Self.itemFailureLimit {
+                values[item.key] = nil
+            }
+        }
+    }
+
+    private func publishSample() {
+        func standard(_ pid: StandardPID) -> Double? {
+            values[pid.request]
+        }
+        let ambient = standard(.ambientPressure).map { $0 / 100 } ?? ambientFallback
+        let boost = standard(.manifoldPressure).map { BoostReading(manifoldKPa: $0, ambientBar: ambient) }
+
+        var data = CarTelemetryData(
+            timestamp: Date(),
+            boostPressure: boost?.pressure,
+            oilPressure: nil,
+            oilTemperature: standard(.oilTemperature),
+            coolantTemperature: standard(.coolantTemperature),
+            engineRPM: standard(.engineRPM),
+            intakeAirTemperature: standard(.intakeAirTemperature),
+            batteryVoltage: values[PollItem.adapterVoltage.key] ?? standard(.controlModuleVoltage)
+        )
+        for definition in profile.customPIDs {
+            guard let value = values[PollItem.custom(definition).key] else { continue }
+            data[definition.metric] = definition.isAbsolutePressure ? value - ambient : value
+        }
+
+        if let pressure = data.boostPressure, let rpm = data.engineRPM {
+            aspiration.add(boost: pressure, rpm: rpm)
+        }
+        let isAtLimit = boost?.isAtSensorLimit ?? false
+        updateState {
+            $0.isBoostAtSensorLimit = isAtLimit
+            $0.hasReachedSensorLimit = $0.hasReachedSensorLimit || isAtLimit
+            $0.isLikelyNaturallyAspirated = aspiration.isLikelyNaturallyAspirated
+        }
+        session?.continuation.yield(.sample(data))
+    }
+}
+
+// MARK: - CBCentralManagerDelegate
+
+extension OBD2BLEDataSource: CBCentralManagerDelegate {
+    func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        for peripheral in restored {
+            peripherals[peripheral.identifier] = peripheral
+        }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let problem: String?
+        switch central.state {
+        case .poweredOn: problem = nil
+        case .poweredOff: problem = "Bluetooth ist ausgeschaltet."
+        case .unauthorized:
+            problem = "Bluetooth ist für BoostMonitor nicht erlaubt. Aktiviere es in den iOS-Einstellungen unter BoostMonitor."
+        case .unsupported: problem = "Dieses Gerät unterstützt kein Bluetooth LE."
+        case .resetting, .unknown: problem = "Bluetooth startet neu …"
+        @unknown default: problem = "Bluetooth ist nicht verfügbar."
+        }
+        updateState { $0.bluetoothProblem = problem }
+
+        guard central.state == .poweredOn else {
+            // Alle bisherigen Geräteobjekte sind jetzt ungültig.
+            resetLink()
+            peripheral = nil
+            peripherals = [:]
+            updateState { $0.isScanning = false }
+            if session != nil { setPhase(.connecting) }
+            return
+        }
+
+        // Wiederhergestellte Verbindungen, die niemand mehr braucht.
+        for (id, restored) in peripherals where session == nil || id != targetID {
+            if restored.state != .disconnected {
+                central.cancelPeripheralConnection(restored)
+            }
+        }
+        scanIfPossible()
+        connectToTarget()
+    }
+
+    func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        let name = [advertisedName, peripheral.name].compactMap { $0 }.first { !$0.isEmpty }
+        let services = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        let isCompatible = KnownAdapters.matches(name: name, services: services)
+        guard name != nil || isCompatible || peripheral.identifier == targetID else { return }
+
+        peripherals[peripheral.identifier] = peripheral
+        // 127 bedeutet: Signalstärke unbekannt.
+        let signal = RSSI.intValue == 127 ? nil : RSSI.intValue
+
+        updateState { state in
+            if let index = state.devices.firstIndex(where: { $0.id == peripheral.identifier }) {
+                state.devices[index].name = name ?? state.devices[index].name
+                state.devices[index].signalStrength = signal ?? state.devices[index].signalStrength
+                state.devices[index].isCompatible = state.devices[index].isCompatible || isCompatible
+            } else {
+                state.devices.append(OBD2Device(
+                    id: peripheral.identifier,
+                    name: name ?? "Unbenannter Adapter",
+                    signalStrength: signal,
+                    isCompatible: isCompatible
+                ))
+            }
+        }
+
+        if session != nil, self.peripheral == nil, peripheral.identifier == targetID {
+            connectToTarget()
+        }
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard session != nil, peripheral.identifier == self.peripheral?.identifier else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        endScan()
+        resetLink()
+        setPhase(.preparingAdapter)
+        startSetupTimer()
+        // Alle Dienste, weil manche Adapter eigene UUIDs verwenden.
+        peripheral.discoverServices(nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        handleLostConnection(to: peripheral, retryDelay: 2)
+    }
+
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        handleLostConnection(to: peripheral, retryDelay: 0)
+    }
+
+    private func handleLostConnection(to lost: CBPeripheral, retryDelay: TimeInterval) {
+        guard lost.identifier == peripheral?.identifier else { return }
+        resetLink()
+        peripheral = nil
+        guard session != nil else { return }
+        setPhase(.connecting)
+        if retryDelay > 0 {
+            schedule(after: retryDelay) { self.connectToTarget() }
+        } else {
+            connectToTarget()
+        }
+    }
+}
+
+// MARK: - CBPeripheralDelegate
+
+extension OBD2BLEDataSource: CBPeripheralDelegate {
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral.identifier == self.peripheral?.identifier else { return }
+        let services = peripheral.services ?? []
+        guard error == nil, !services.isEmpty else {
+            openChannel(0)
+            return
+        }
+        undiscoveredServices = services.count
+        for service in services {
+            peripheral.discoverCharacteristics(nil, for: service)
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didDiscoverCharacteristicsFor service: CBService,
+        error: Error?
+    ) {
+        guard peripheral.identifier == self.peripheral?.identifier, undiscoveredServices > 0 else { return }
+        undiscoveredServices -= 1
+        if undiscoveredServices == 0 {
+            collectChannels(of: peripheral)
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateNotificationStateFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        guard isAwaitingNotifications, characteristic.uuid == channel?.notify.uuid else { return }
+        isAwaitingNotifications = false
+        if error == nil {
+            initializeAdapter()
+        } else {
+            openChannel(channelIndex + 1)
+        }
+    }
+
+    func peripheral(
+        _ peripheral: CBPeripheral,
+        didUpdateValueFor characteristic: CBCharacteristic,
+        error: Error?
+    ) {
+        guard peripheral.identifier == self.peripheral?.identifier,
+              characteristic.uuid == channel?.notify.uuid,
+              error == nil, let data = characteristic.value else { return }
+        receive(data)
+    }
+}

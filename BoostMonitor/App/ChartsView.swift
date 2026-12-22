@@ -56,18 +56,26 @@ struct ChartsView: View {
         let scale = settings.scale(for: metric)
         // Zeitachse relativ zum neuesten Messpunkt: -60 s bis 0 s.
         let newest = samples.last?.timestamp ?? Date()
-        let points = samples.map {
-            ChartPoint(
-                seconds: $0.timestamp.timeIntervalSince(newest),
-                value: settings.converted($0.data[metric], for: metric)
-            )
+        let points = samples.compactMap { sample in
+            sample.data[metric].map {
+                ChartPoint(
+                    seconds: sample.timestamp.timeIntervalSince(newest),
+                    value: settings.converted($0, for: metric)
+                )
+            }
+        }
+        let currentText = samples.last.map { sample in
+            sample.data[metric].map { settings.formattedValue($0, for: metric) } ?? "n/a"
         }
 
         return HistoryChart(
             title: metric.title,
             unit: settings.unitSymbol(for: metric),
             points: points,
-            currentText: samples.last.map { settings.formattedValue($0.data[metric], for: metric) } ?? "––",
+            currentText: currentText ?? "––",
+            emptyText: samples.isEmpty
+                ? "Noch keine Daten – starte die Verbindung oder Simulation im Dashboard."
+                : "Dieses Fahrzeug liefert keinen Wert für \(metric.title).",
             warningValue: warningValue(for: metric).map { settings.converted($0, for: metric) },
             baseRange: scale.minimum...scale.maximum,
             color: color(for: metric),
@@ -112,6 +120,8 @@ private struct HistoryChart: View {
     let unit: String
     let points: [ChartPoint]
     let currentText: String
+    /// Hinweis, solange es keine Messpunkte gibt.
+    let emptyText: String
     let warningValue: Double?
     let baseRange: ClosedRange<Double>
     let color: Color
@@ -151,7 +161,7 @@ private struct HistoryChart: View {
                 .frame(height: 220)
                 .overlay {
                     if points.isEmpty {
-                        Text("Noch keine Daten – starte die Simulation im Dashboard.")
+                        Text(emptyText)
                             .dashFont(13)
                             .multilineTextAlignment(.center)
                             .foregroundStyle(Theme.Colors.textSecondary)

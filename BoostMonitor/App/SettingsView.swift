@@ -15,6 +15,10 @@ struct SettingsView: View {
                 carPlaySection
                 thresholdSection
                 systemSection
+                if manager.dataSourceMode == .obd2 {
+                    adapterSection
+                    sensorSection
+                }
                 resetSection
             }
             .dashFont(16)
@@ -367,10 +371,11 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
 
-            Button(manager.isRunning ? "Simulation stoppen" : "Simulation starten") {
-                manager.toggleDataSource()
+            if manager.dataSourceMode == .simulation {
+                Button(manager.isRunning ? "Simulation stoppen" : "Simulation starten") {
+                    manager.toggleDataSource()
+                }
             }
-            .disabled(manager.dataSourceMode == .obd2)
 
             Picker("Druck", selection: $manager.displaySettings.pressureUnit) {
                 ForEach(PressureUnit.allCases) { unit in
@@ -386,8 +391,160 @@ struct SettingsView: View {
                 .tint(accent)
         } header: {
             Text("System & Quelle")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    // MARK: OBD2-Adapter
+
+    private var adapterSection: some View {
+        @Bindable var manager = manager
+        let state = manager.adapterState
+
+        return Section {
+            adapterStatusRow(state)
+            if let errorMessage = manager.errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(Theme.Colors.statusCritical)
+            }
+
+            Button(state.isScanning ? "Suche stoppen" : "Nach Adaptern suchen") {
+                manager.toggleAdapterScan()
+            }
+            ForEach(sortedDevices(state)) { device in
+                deviceRow(device, state: state)
+            }
+            if manager.isRunning {
+                Button("Trennen", role: .destructive) {
+                    manager.disconnectAdapter()
+                }
+            }
+
+            Picker("Umgebungsdruck-Fallback", selection: $manager.ambientFallback) {
+                ForEach(AmbientPressureFallback.allCases) { fallback in
+                    Text(fallback.title).tag(fallback)
+                }
+            }
+        } header: {
+            Text("OBD2-Adapter")
         } footer: {
-            Text("Die Bluetooth-Verbindung zum echten OBD2-Adapter folgt in Phase 4.")
+            Text("Tippe auf deinen Adapter, um ihn zu verbinden. Nötig ist ein Adapter mit Bluetooth LE, eine Kopplung in den iOS-Einstellungen ist nicht erforderlich. Der Umgebungsdruck-Fallback gilt nur, wenn das Auto keinen Umgebungsdruck meldet.")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    private func adapterStatusRow(_ state: OBD2AdapterState) -> some View {
+        let isLive = state.phase == .live
+
+        return HStack(spacing: 12) {
+            if state.phase == .idle || isLive || state.bluetoothProblem != nil {
+                Image(systemName: isLive ? "checkmark.circle.fill" : "wifi.slash")
+                    .foregroundStyle(isLive ? Theme.Colors.statusNormal : Theme.Colors.textInactive)
+            } else {
+                ProgressView()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.bluetoothProblem ?? state.phase.title)
+                if let detail = statusDetail(state) {
+                    Text(detail)
+                        .dashFont(12)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+            }
+        }
+    }
+
+    private func statusDetail(_ state: OBD2AdapterState) -> String? {
+        guard state.bluetoothProblem == nil else { return nil }
+        switch state.phase {
+        case .connecting:
+            return "Steckt der Adapter und ist er mit keinem anderen Gerät verbunden?"
+        case .detectingVehicle:
+            return "Das kann beim ersten Mal bis zu 20 Sekunden dauern."
+        case .waitingForVehicle:
+            let voltage = state.standbyVoltage.map {
+                " Batterie: \(manager.displaySettings.formatted($0, for: .voltage))"
+            }
+            return "Adapter ist verbunden, das Auto antwortet noch nicht." + (voltage ?? "")
+        case .idle, .preparingAdapter, .live:
+            return nil
+        }
+    }
+
+    /// Kompatible Adapter zuerst, danach nach Name.
+    private func sortedDevices(_ state: OBD2AdapterState) -> [OBD2Device] {
+        state.devices.sorted { first, second in
+            if first.isCompatible != second.isCompatible { return first.isCompatible }
+            if first.name != second.name { return first.name < second.name }
+            return first.id.uuidString < second.id.uuidString
+        }
+    }
+
+    private func deviceRow(_ device: OBD2Device, state: OBD2AdapterState) -> some View {
+        let isActive = manager.isRunning && state.activeDeviceID == device.id
+        let signal = device.signalStrength.map { "\($0) dBm" }
+        let kind = device.isCompatible ? "OBD2-kompatibel" : "Anderes Bluetooth-Gerät"
+
+        return Button {
+            manager.connectAdapter(device.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.name)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                    Text([kind, signal].compactMap { $0 }.joined(separator: " · "))
+                        .dashFont(12)
+                        .foregroundStyle(device.isCompatible ? Theme.Colors.statusNormal : Theme.Colors.textInactive)
+                }
+                Spacer()
+                Text(deviceStatus(isActive: isActive, phase: state.phase))
+                    .dashFont(13)
+                    .foregroundStyle(isActive ? accent : Theme.Colors.textSecondary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        }
+        .disabled(isActive)
+    }
+
+    private func deviceStatus(isActive: Bool, phase: OBD2Phase) -> String {
+        guard isActive else { return "Verbinden" }
+        return phase == .idle || phase == .connecting ? "Verbinde …" : "Verbunden"
+    }
+
+    private var sensorSection: some View {
+        let state = manager.adapterState
+
+        return Section {
+            if state.sensors.isEmpty {
+                Text("Wird nach dem Verbinden bei eingeschalteter Zündung angezeigt.")
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+            ForEach(state.sensors) { sensor in
+                HStack {
+                    Text(sensor.title)
+                    Spacer()
+                    Text(sensor.request)
+                        .dashFont(12)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                    Image(systemName: sensor.isSupported ? "checkmark.circle.fill" : "xmark.circle")
+                        .foregroundStyle(sensor.isSupported ? Theme.Colors.statusNormal : Theme.Colors.textInactive)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(sensor.title) \(sensor.isSupported ? "unterstützt" : "nicht unterstützt")")
+            }
+            if state.hasReachedSensorLimit {
+                Text("Der Drucksensor hat sein Limit von 255 kPa erreicht (rund 1,5 bar Ladedruck). Höhere Werte kann dieses Auto über den Standard nicht melden.")
+                    .foregroundStyle(Theme.Colors.statusCaution)
+            }
+            if state.isLikelyNaturallyAspirated {
+                Text("Auch bei Volllast entsteht kein Überdruck. Vermutlich ist das ein Saugmotor, angezeigt wird dann der Saugrohr-Unterdruck.")
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+        } header: {
+            Text("Unterstützte Sensoren dieses Fahrzeugs")
+        } footer: {
+            Text("Nicht unterstützte Werte erscheinen als „n/a“ und lösen keine Warnung aus.")
         }
         .listRowBackground(Theme.Colors.card)
     }
