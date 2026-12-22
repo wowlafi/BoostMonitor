@@ -706,7 +706,7 @@ final class TelemetryManager {
         errorMessage = nil
 
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            errorMessage = "Live-Aktivitäten sind deaktiviert. Aktiviere sie in den iOS-Einstellungen unter BoostMonitor."
+            errorMessage = "Live-Aktivitäten sind deaktiviert. Aktiviere sie in den iOS-Einstellungen unter PurrSpec."
             return
         }
 

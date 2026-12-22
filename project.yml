@@ -26,6 +26,7 @@ targets:
     type: application
     platform: iOS
     sources:
+      # Enthält auch Assets.xcassets, XcodeGen bindet den Katalog als Ressource ein.
       - path: BoostMonitor/App
       - path: BoostMonitor/Shared
     dependencies:
@@ -35,10 +36,12 @@ targets:
       # Wird von XcodeGen erzeugt, nicht von Hand pflegen.
       path: Generated/BoostMonitor-Info.plist
       properties:
-        CFBundleDisplayName: BoostMonitor
+        CFBundleDisplayName: PurrSpec
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen: {}
+        # Schwarzer Startbildschirm, Farbe liegt in Assets.xcassets.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -52,8 +55,7 @@ targets:
       base:
         PRODUCT_NAME: BoostMonitor
         PRODUCT_BUNDLE_IDENTIFIER: com.example.boostmonitor
-        # Es gibt keinen Asset-Katalog, deshalb auch keinen AppIcon-Verweis.
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   BoostMonitorWidget:
     type: app-extension
