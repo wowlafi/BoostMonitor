@@ -1,0 +1,83 @@
+name: BoostMonitor
+
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    # Sprachmodus Swift 5, Concurrency-Verstöße erscheinen als Warnung im Log.
+    SWIFT_VERSION: "5.9"
+    SWIFT_STRICT_CONCURRENCY: complete
+    IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: "NO"
+    # Kein Signing: Sideloadly/AltStore signiert die IPA später.
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+
+targets:
+  BoostMonitor:
+    type: application
+    platform: iOS
+    sources:
+      - path: BoostMonitor/App
+      - path: BoostMonitor/Shared
+    dependencies:
+      - target: BoostMonitorWidget
+        embed: true
+    info:
+      # Wird von XcodeGen erzeugt, nicht von Hand pflegen.
+      path: Generated/BoostMonitor-Info.plist
+      properties:
+        CFBundleDisplayName: BoostMonitor
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        UIBackgroundModes:
+          - bluetooth-central
+        NSBluetoothAlwaysUsageDescription: "BoostMonitor liest über Bluetooth die Live-Messwerte deines Fahrzeugs aus."
+    settings:
+      base:
+        PRODUCT_NAME: BoostMonitor
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.boostmonitor
+        # Es gibt keinen Asset-Katalog, deshalb auch keinen AppIcon-Verweis.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+
+  BoostMonitorWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BoostMonitor/Widget
+      - path: BoostMonitor/Shared
+    info:
+      path: Generated/BoostMonitorWidget-Info.plist
+      properties:
+        CFBundleDisplayName: BoostMonitorWidget
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: BoostMonitorWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.boostmonitor.widget
+        SKIP_INSTALL: "YES"
+
+schemes:
+  BoostMonitor:
+    build:
+      targets:
+        BoostMonitor: all
+        BoostMonitorWidget: all
+    run:
+      config: Debug
+    archive:
+      config: Release

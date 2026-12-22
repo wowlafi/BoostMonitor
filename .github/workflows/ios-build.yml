@@ -1,0 +1,105 @@
+name: iOS Build (unsigned IPA)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build BoostMonitor
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v6
+
+      - name: Installierte Xcode-Versionen anzeigen
+        run: ls -d /Applications/Xcode*.app
+
+      - name: Neueste Xcode-Version auswählen
+        run: |
+          set -euo pipefail
+          candidates="$(mktemp)"
+          for app in /Applications/Xcode*.app; do
+            case "$app" in
+              *[Bb]eta*|*_RC*|*Release_Candidate*) continue ;;
+            esac
+            version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)"
+            if [ -n "$version" ]; then
+              printf '%s|%s\n' "$version" "$app" >> "$candidates"
+            fi
+          done
+          newest="$(sort -t '|' -k1,1V "$candidates" | tail -n 1 | cut -d '|' -f 2)"
+          if [ -z "$newest" ]; then
+            echo "::error::Keine Xcode-Installation gefunden."
+            exit 1
+          fi
+          echo "Verwende: $newest"
+          sudo xcode-select -s "$newest/Contents/Developer"
+          xcodebuild -version
+
+      - name: iOS-SDK prüfen (mindestens 26)
+        run: |
+          set -euo pipefail
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS-SDK: $sdk"
+          if [ "${sdk%%.*}" -lt 26 ]; then
+            echo "::error::iOS-SDK $sdk ist zu alt, benötigt wird mindestens 26.0."
+            exit 1
+          fi
+
+      - name: XcodeGen installieren
+        run: brew install xcodegen
+
+      - name: Xcode-Projekt erzeugen
+        run: xcodegen generate
+
+      - name: App für echte iPhones bauen (unsigniert)
+        run: |
+          xcodebuild build \
+            -project BoostMonitor.xcodeproj \
+            -scheme BoostMonitor \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Payload zusammenstellen
+        run: |
+          set -euo pipefail
+          rm -rf Payload BoostMonitor-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/BoostMonitor.app Payload/
+
+      - name: Eingebettete Widget-Extension prüfen
+        run: |
+          if ! test -d "Payload/BoostMonitor.app/PlugIns/BoostMonitorWidget.appex"; then
+            echo "::error::BoostMonitorWidget.appex fehlt in BoostMonitor.app/PlugIns."
+            exit 1
+          fi
+          echo "Widget-Extension ist eingebettet."
+
+      - name: IPA packen
+        run: |
+          set -euo pipefail
+          zip -qry BoostMonitor-unsigned.ipa Payload
+          ls -lh BoostMonitor-unsigned.ipa
+
+      - name: IPA hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: BoostMonitor-unsigned
+          path: BoostMonitor-unsigned.ipa
+          if-no-files-found: error
