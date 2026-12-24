@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Design-Basis
 
@@ -67,34 +68,158 @@ enum Theme {
 enum AccentTheme: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
     case gtRed
     case oemBlue
-    case neonGreen
-    case porscheAmber
     case iceSilver
-    case violet
+    /// Frei gewählte Farbe, der Hex-Wert steht in `customAccentHex`.
+    case custom
+
+    /// Die drei festen, nicht überschreibbaren Schnell-Farben.
+    static let presets: [AccentTheme] = [.iceSilver, .gtRed, .oemBlue]
+
+    /// Früher vorhandene Presets. Gespeicherte Einstellungen werden damit zu `.custom`.
+    static let removedPresetHex: [String: String] = [
+        "neonGreen": "#39FF14",
+        "porscheAmber": "#FF9F0A",
+        "violet": "#A66BFF"
+    ]
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .gtRed: return "GT-Rot"
-        case .oemBlue: return "OEM-Blau"
-        case .neonGreen: return "Neon-Grün"
-        case .porscheAmber: return "Porsche-Amber"
-        case .iceSilver: return "Eisweiß / Silber"
-        case .violet: return "Violett"
+        case .gtRed: return "Rot"
+        case .oemBlue: return "Blau"
+        case .iceSilver: return "Weiß/Silber"
+        case .custom: return "Eigene Farbe"
         }
     }
 
-    var color: Color {
+    /// Hex-Wert der festen Presets, `nil` bei der eigenen Farbe.
+    var presetHex: String? {
         switch self {
-        case .gtRed: return Theme.rgb(0xFF2D1F)
-        case .oemBlue: return Theme.rgb(0x2E9BFF)
-        case .neonGreen: return Theme.rgb(0x39FF14)
-        case .porscheAmber: return Theme.rgb(0xFF9F0A)
-        case .iceSilver: return Theme.rgb(0xD6E4F0)
-        case .violet: return Theme.rgb(0xA66BFF)
+        case .gtRed: return "#FF2D1F"
+        case .oemBlue: return "#2E9BFF"
+        case .iceSilver: return "#D6E4F0"
+        case .custom: return nil
         }
     }
+
+    /// Gewählter Hex-Wert, bei `.custom` die eigene Farbe.
+    func hex(custom: String) -> String {
+        presetHex ?? HexColor(custom)?.hex ?? HexColor.defaultCustomHex
+    }
+
+    /// Anzeigefarbe. Sehr dunkle Farben werden für OLED-Schwarz aufgehellt.
+    func color(customHex: String) -> Color {
+        (HexColor(hex(custom: customHex)) ?? HexColor.fallback).readableOnBlack.color
+    }
+
+    /// Liest einen gespeicherten Rohwert, auch von entfernten Presets.
+    static func migrated(rawValue: String, customHex: String?) -> (theme: AccentTheme, customHex: String?) {
+        if let hex = removedPresetHex[rawValue] {
+            return (.custom, hex)
+        }
+        return (AccentTheme(rawValue: rawValue) ?? .gtRed, customHex)
+    }
+}
+
+// MARK: - Eigene Farben
+
+/// sRGB-Farbe als "#RRGGBB".
+struct HexColor: Hashable, Sendable {
+    static let defaultCustomHex = "#4CD98A"
+    static let fallback = HexColor(red: 0x4C, green: 0xD9, blue: 0x8A)
+    /// Unterhalb dieser Helligkeit ist eine Farbe auf Schwarz schlecht lesbar.
+    private static let minimumLuminance = 0.10
+
+    let red: UInt8
+    let green: UInt8
+    let blue: UInt8
+
+    init(red: UInt8, green: UInt8, blue: UInt8) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    init?(_ text: String) {
+        var digits = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if digits.hasPrefix("#") { digits.removeFirst() }
+        guard digits.count == 6, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else {
+            return nil
+        }
+        self.init(
+            red: UInt8((value >> 16) & 0xFF),
+            green: UInt8((value >> 8) & 0xFF),
+            blue: UInt8(value & 0xFF)
+        )
+    }
+
+    var hex: String {
+        String(format: "#%02X%02X%02X", Int(red), Int(green), Int(blue))
+    }
+
+    var color: Color {
+        Theme.rgb(UInt32(red) << 16 | UInt32(green) << 8 | UInt32(blue))
+    }
+
+    /// Relative Helligkeit nach WCAG, 0 (Schwarz) bis 1 (Weiß).
+    var luminance: Double {
+        func linear(_ channel: UInt8) -> Double {
+            let value = Double(channel) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    var isTooDarkForBlack: Bool { luminance < Self.minimumLuminance }
+
+    /// Mischt schrittweise Weiß bei, bis die Farbe auf Schwarz lesbar ist.
+    var readableOnBlack: HexColor {
+        var result = self
+        var amount = 0.0
+        while result.isTooDarkForBlack, amount < 1 {
+            amount += 0.05
+            func mix(_ channel: UInt8) -> UInt8 {
+                UInt8(min(max(Double(channel) + (255 - Double(channel)) * amount, 0), 255).rounded())
+            }
+            result = HexColor(red: mix(red), green: mix(green), blue: mix(blue))
+        }
+        return result
+    }
+
+    /// `true`, wenn auf dieser Fläche schwarzer Text besser lesbar ist als weißer.
+    var prefersBlackText: Bool { luminance > 0.179 }
+}
+
+extension HexColor {
+    /// sRGB-Wert einer SwiftUI-Farbe, Werte außerhalb von sRGB werden begrenzt.
+    init?(color: Color) {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return nil }
+        func byte(_ value: CGFloat) -> UInt8 {
+            guard value.isFinite else { return 0 }
+            return UInt8((min(max(Double(value), 0), 1) * 255).rounded())
+        }
+        self.init(red: byte(red), green: byte(green), blue: byte(blue))
+    }
+}
+
+extension DashboardConfig {
+    /// Aktive Akzentfarbe.
+    var accentColor: Color { accentTheme.color(customHex: customAccentHex) }
+
+    /// Textfarbe auf Flächen in der Akzentfarbe.
+    var onAccentColor: Color {
+        let base = HexColor(accentTheme.hex(custom: customAccentHex)) ?? HexColor.fallback
+        return base.readableOnBlack.prefersBlackText ? .black : .white
+    }
+}
+
+extension CarTelemetryAttributes.ContentState {
+    var accentColor: Color { accentTheme.color(customHex: customAccentHex) }
 }
 
 // MARK: - Schrift
@@ -435,6 +560,7 @@ struct DisplaySettings: Codable, Hashable, Sendable {
     /// Umgerechneter Zahlenwert ohne Einheit, zum Beispiel "1,25".
     func formattedValue(_ value: Double, for metric: TelemetryMetric) -> String {
         if metric == .gear { return TelemetryMetric.gearText(value) }
+        if metric == .runTime { return TelemetryMetric.durationText(value) }
         return TelemetryMetric.format(converted(value, for: metric), digits: fractionDigits(for: metric))
     }
 

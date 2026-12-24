@@ -153,6 +153,25 @@ private struct SerialChannel {
     let writeType: CBCharacteristicWriteType
 }
 
+// MARK: - Adapter-Diagnose
+
+/// Eine Zeile der Roh-Kommunikation, nur im Arbeitsspeicher.
+struct AdapterTraceLine: Identifiable, Sendable {
+    let id: Int
+    let date: Date
+    let isSent: Bool
+    let text: String
+}
+
+/// Momentaufnahme für die Adapter-Diagnose.
+struct AdapterDiagnostics: Sendable {
+    var lines: [AdapterTraceLine] = []
+    /// Beantwortete Abfragen je Sekunde im Mittel der letzten Sekunden.
+    var requestsPerSecond = 0.0
+    var averageResponseMilliseconds: Double?
+    var protocolName: String?
+}
+
 // MARK: - Datenquelle
 
 /// Liest Messwerte über einen Bluetooth-LE-Adapter mit ELM327-Befehlssatz.
@@ -202,6 +221,17 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private static let slowInterval: TimeInterval = 4
     /// Abstand der zusätzlichen Sensoren (MAF, Drosselklappe, Zündung, Außentemperatur).
     private static let bonusInterval: TimeInterval = 2
+    /// Mindestabstand zwischen zwei Phase-6-Abfragen, damit auch bei vielen aktiven
+    /// Zusatzwerten Drehzahl und Ladedruck schnell bleiben.
+    private static let extraSpacing: TimeInterval = 0.4
+    private static let extraPIDs: Set<StandardPID> = [
+        .shortTermFuelTrim, .longTermFuelTrim, .runTimeSinceStart, .fuelTankLevel,
+        .catalystTemperature, .commandedEquivalenceRatio, .engineFuelRate,
+        .driverDemandTorque, .actualEngineTorque
+    ]
+    private static let traceLimit = 120
+    private static let traceDuration: TimeInterval = 30
+    private static let statisticsWindow: TimeInterval = 5
     private static let restoreIdentifier = "BoostMonitor.OBD2Central"
     private static let scanDuration: TimeInterval = 30
     private static let setupTimeout: TimeInterval = 15
@@ -267,6 +297,15 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var waitingSince = 0.0
     private var lastVehicleAttempt = 0.0
     private var standbyTimeouts = 0
+
+    // Adapter-Diagnose, ausschließlich im Arbeitsspeicher
+    private var trace: [(line: AdapterTraceLine, uptime: TimeInterval)] = []
+    private var traceCounter = 0
+    private var commandStarted = 0.0
+    private var responseTimes: [(uptime: TimeInterval, duration: TimeInterval)] = []
+    private var protocolName: String?
+    private var isProtocolRequested = false
+    private var lastExtraRead = 0.0
 
     // Diagnose
     private var diagnosticsCompletion: ((Result<DiagnosticReport, DiagnosticsError>) -> Void)?
@@ -343,6 +382,68 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             if self.state.phase == .live {
                 self.publishSensors()
             }
+        }
+    }
+
+    // MARK: Adapter-Diagnose
+
+    func adapterDiagnostics() async -> AdapterDiagnostics {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let now = ProcessInfo.processInfo.systemUptime
+                self.pruneTrace(now: now)
+                self.responseTimes.removeAll { now - $0.uptime > Self.statisticsWindow }
+                var result = AdapterDiagnostics()
+                result.lines = self.trace.map(\.line)
+                result.protocolName = self.protocolName
+                if !self.responseTimes.isEmpty {
+                    let total = self.responseTimes.reduce(0) { $0 + $1.duration }
+                    result.averageResponseMilliseconds = total / Double(self.responseTimes.count) * 1_000
+                    result.requestsPerSecond = Double(self.responseTimes.count) / Self.statisticsWindow
+                }
+                continuation.resume(returning: result)
+            }
+        }
+    }
+
+    func clearTrace() {
+        queue.async { self.trace = [] }
+    }
+
+    /// `ATDP` wird zwischen zwei Durchläufen des Live-Betriebs abgefragt.
+    func requestProtocolName() {
+        queue.async { self.isProtocolRequested = true }
+    }
+
+    private func record(_ text: String, isSent: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        traceCounter += 1
+        trace.append((AdapterTraceLine(id: traceCounter, date: Date(), isSent: isSent, text: text), now))
+        pruneTrace(now: now)
+    }
+
+    private func pruneTrace(now: TimeInterval) {
+        let expired = trace.prefix { now - $0.uptime > Self.traceDuration }.count
+        trace.removeFirst(max(expired, trace.count - Self.traceLimit, 0))
+    }
+
+    /// Antworttext ohne Zeilenumbrüche für eine Protokollzeile.
+    private static func traceText(_ raw: String) -> String {
+        raw.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " | ")
+    }
+
+    private func readProtocolName(completion: @escaping () -> Void) {
+        sendAdapterCommand("ATDP") { reply in
+            if case .text(let raw) = reply {
+                let name = raw.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .first { !$0.isEmpty && $0.uppercased() != "ATDP" }
+                self.protocolName = name
+            }
+            completion()
         }
     }
 
@@ -496,6 +597,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         pausedUntil = [:]
         supportedPIDs = []
         silence = 0
+        protocolName = nil
+        isProtocolRequested = false
+        responseTimes = []
         finishDiagnostics(.failure(.interrupted))
     }
 
@@ -738,6 +842,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             self.finishCommand(.timeout)
         }
 
+        commandStarted = ProcessInfo.processInfo.systemUptime
+        record(command.text, isSent: true)
         let bytes = Data((command.text + "\r").utf8)
         let chunkSize = max(min(peripheral.maximumWriteValueLength(for: channel.writeType), 20), 1)
         for start in stride(from: 0, to: bytes.count, by: chunkSize) {
@@ -752,6 +858,15 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         commandTimer = nil
         activeCommand = nil
         receiveBuffer = ""
+        switch reply {
+        case .text(let raw):
+            let now = ProcessInfo.processInfo.systemUptime
+            responseTimes.append((now, now - commandStarted))
+            responseTimes.removeAll { now - $0.uptime > Self.statisticsWindow }
+            record(Self.traceText(raw), isSent: false)
+        case .timeout:
+            record("(Zeitüberschreitung)", isSent: false)
+        }
         command.completion(reply)
         sendNextCommand()
     }
@@ -866,7 +981,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                let digit = line.last?.hexDigitValue {
                 self.protocolNumber = digit
             }
-            self.readVehicleIdentification()
+            self.readProtocolName { self.readVehicleIdentification() }
         }
     }
 
@@ -911,6 +1026,16 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         case .throttlePosition: return .throttlePosition
         case .timingAdvance: return .timingAdvance
         case .ambientTemp: return .ambientAirTemperature
+        case .shortFuelTrim: return .shortTermFuelTrim
+        case .longFuelTrim: return .longTermFuelTrim
+        case .runTime: return .runTimeSinceStart
+        case .fuelLevel: return .fuelTankLevel
+        case .catalystTemp: return .catalystTemperature
+        case .moduleVoltage: return .controlModuleVoltage
+        case .commandedLambda: return .commandedEquivalenceRatio
+        case .fuelRate: return .engineFuelRate
+        case .demandTorque: return .driverDemandTorque
+        case .actualTorque: return .actualEngineTorque
         }
     }
 
@@ -965,7 +1090,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 case .boost, .rpm: fastItems.append(item)
                 case .speed, .engineLoad, .railPressure, .intakeTemp: mediumItems.append(item)
                 case .oilPressure, .oilTemp, .coolantTemp, .voltage, .transmissionTemp,
-                     .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp:
+                     .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp,
+                     .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
+                     .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
                     slowItems.append(item)
                 }
             }
@@ -975,6 +1102,10 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         if !hasVehicleItems, isSupported(.engineRPM) {
             slowItems.append(.standard(.engineRPM))
         }
+
+        // 0142 kann doppelt gefragt sein (Batterie ohne ATRV und Steuergeräte-Spannung).
+        var seen = Set(fastItems.map(\.key) + mediumItems.map(\.key))
+        slowItems = slowItems.filter { seen.insert($0.key).inserted }
 
         // Werte, die nicht mehr abgefragt werden, dürfen nicht stehen bleiben.
         let planned = Set((fastItems + mediumItems + slowItems).map(\.key))
@@ -1090,6 +1221,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         case .standard(.massAirFlow), .standard(.throttlePosition),
              .standard(.timingAdvance), .standard(.ambientAirTemperature):
             return Self.bonusInterval
+        case .standard(let pid) where Self.extraPIDs.contains(pid):
+            return Self.bonusInterval
         case .standard, .adapterVoltage:
             return Self.slowInterval
         }
@@ -1107,6 +1240,11 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 self.finishDiagnostics(.success(report))
                 self.schedule(after: 0.05) { self.runCycle() }
             }
+            return
+        }
+        if isProtocolRequested {
+            isProtocolRequested = false
+            readProtocolName { self.runCycle() }
             return
         }
         if isPlanOutdated {
@@ -1137,10 +1275,16 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         func overdue(_ item: PollItem) -> TimeInterval {
             now - (lastRead[item.key] ?? 0) - interval(of: item)
         }
+        func isExtra(_ item: PollItem) -> Bool {
+            if case .standard(let pid) = item { return Self.extraPIDs.contains(pid) }
+            return false
+        }
+        let extraAllowed = now - lastExtraRead >= Self.extraSpacing
         if let next = slowItems
-            .filter({ !isPaused($0, at: now) && overdue($0) >= 0 })
+            .filter({ !isPaused($0, at: now) && overdue($0) >= 0 && (extraAllowed || !isExtra($0)) })
             .max(by: { overdue($0) < overdue($1) }) {
             items.append(next)
+            if isExtra(next) { lastExtraRead = now }
         }
 
         let isIdle = items.isEmpty
@@ -1357,7 +1501,17 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             massAirFlow: standard(.massAirFlow),
             throttlePosition: standard(.throttlePosition),
             timingAdvance: standard(.timingAdvance),
-            ambientTemperature: standard(.ambientAirTemperature)
+            ambientTemperature: standard(.ambientAirTemperature),
+            shortFuelTrim: standard(.shortTermFuelTrim),
+            longFuelTrim: standard(.longTermFuelTrim),
+            runTime: standard(.runTimeSinceStart),
+            fuelLevel: standard(.fuelTankLevel),
+            catalystTemperature: standard(.catalystTemperature),
+            moduleVoltage: standard(.controlModuleVoltage),
+            commandedLambda: standard(.commandedEquivalenceRatio),
+            fuelRate: standard(.engineFuelRate),
+            demandTorque: standard(.driverDemandTorque),
+            actualTorque: standard(.actualEngineTorque)
         )
         for definition in configuration.activeCustomPIDs {
             guard let value = values[PollItem.custom(definition).key] else { continue }

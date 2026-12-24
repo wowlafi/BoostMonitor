@@ -153,7 +153,9 @@ extension TelemetryManager {
             }
             return zones
         case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
-             .timingAdvance, .ambientTemp:
+             .timingAdvance, .ambientTemp, .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel,
+             .catalystTemp, .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque,
+             .actualTorque:
             return []
         }
     }
@@ -226,7 +228,13 @@ private struct AnalogGauge: View {
             let scale = reading.scale
 
             ZStack {
-                GaugeDial(scale: scale, zones: reading.zones, accent: accent, typography: typography)
+                GaugeDial(
+                    scale: scale,
+                    labelDivisor: labelDivisor(scale),
+                    zones: reading.zones,
+                    accent: accent,
+                    typography: typography
+                )
 
                 if showPeak, let peak = reading.peak {
                     PeakMarker(fraction: scale.fraction(peak))
@@ -258,7 +266,7 @@ private struct AnalogGauge: View {
                     .offset(y: size * 0.22)
 
                 VStack(spacing: 0) {
-                    Text(scale.maximum >= 1_000 ? "\(reading.unit) ×1000" : reading.unit)
+                    Text(labelDivisor(scale) == 1_000 ? "\(reading.unit) ×1000" : reading.unit)
                         .foregroundStyle(accent)
                     if showPeak {
                         Text("Max \(reading.maximumText)")
@@ -279,11 +287,18 @@ private struct AnalogGauge: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(reading.metric.title) \(reading.valueText) \(reading.unit)")
     }
+
+    /// Teiler für die Zahlen am Zifferblatt: Sekunden als Minuten, große Werte in Tausend.
+    private func labelDivisor(_ scale: MetricScale) -> Double {
+        if reading.metric == .runTime { return 60 }
+        return scale.maximum >= 1_000 ? 1_000 : 1
+    }
 }
 
 /// Unbewegliches Zifferblatt: Ring, Warnbögen, Teilstriche und Zahlen.
 private struct GaugeDial: View {
     let scale: MetricScale
+    let labelDivisor: Double
     let zones: [GaugeZone]
     let accent: Color
     let typography: Typography
@@ -345,9 +360,9 @@ private struct GaugeDial: View {
                 )
 
                 if isMajor {
-                    let number = scale.maximum >= 1_000 ? value / 1_000 : value
+                    let number = value / labelDivisor
                     let label = number.formatted(
-                        .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "de_DE"))
+                        .number.precision(.fractionLength(0...2)).locale(Locale(identifier: "de_DE"))
                     )
                     context.draw(
                         Text(label)

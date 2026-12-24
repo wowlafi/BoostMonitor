@@ -5,6 +5,8 @@ struct ContentView: View {
     @Environment(TelemetryManager.self) private var manager
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SettingsKey.keepDisplayAwake) private var keepDisplayAwake = false
+    /// Startet `true`, damit auch das erste Öffnen zählt.
+    @State private var wasInBackground = true
 
     var body: some View {
         TabView {
@@ -18,7 +20,7 @@ struct ContentView: View {
                 SettingsView()
             }
         }
-        .tint(manager.config.accentTheme.color)
+        .tint(manager.config.accentColor)
         .environment(\.typography, manager.config.typography)
         // Erfasst auch System-Elemente wie Picker, Buttons und Listenzeilen.
         .fontDesign(manager.config.fontStyle.design)
@@ -26,10 +28,22 @@ struct ContentView: View {
         .onChange(of: keepDisplayAwake, initial: true) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active:
                 UIApplication.shared.isIdleTimerDisabled = keepDisplayAwake
+                if wasInBackground {
+                    wasInBackground = false
+                    manager.appDidEnterForeground()
+                }
+            case .background:
+                wasInBackground = true
+            default:
+                break
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            manager.endRecording()
         }
     }
 }

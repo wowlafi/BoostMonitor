@@ -3,9 +3,10 @@ import SwiftUI
 /// Aufzeichnung starten und stoppen, Logs teilen und löschen.
 struct RecordingView: View {
     @Environment(TelemetryManager.self) private var manager
+    @AppStorage(CSVDialect.storageKey) private var dialect = CSVDialect.german
 
     private var logger: CSVDataLogger { manager.logger }
-    private var accent: Color { manager.config.accentTheme.color }
+    private var accent: Color { manager.config.accentColor }
 
     var body: some View {
         Form {
@@ -38,12 +39,18 @@ struct RecordingView: View {
                 }
                 LabeledContent("Zeilen", value: "\(logger.rowCount)")
             }
+            Picker("CSV-Format", selection: $dialect) {
+                ForEach(CSVDialect.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.menu)
             if let errorMessage = logger.errorMessage {
                 Text(errorMessage)
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
         } footer: {
-            Text("Gespeichert wird nur, solange Messwerte ankommen. Nicht gelieferte Werte bleiben leer.")
+            Text("Eine Datei entsteht nur, wenn du die Aufnahme startest. Trennt die Verbindung, endet die Aufnahme. Nicht gelieferte Werte bleiben leer. Ein geändertes Format gilt ab der nächsten Aufnahme.")
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -66,7 +73,7 @@ struct RecordingView: View {
         } header: {
             Text("Logs")
         } footer: {
-            Text("Zum Löschen nach links wischen. Trennzeichen ist das Semikolon, Dezimalzeichen das Komma.")
+            Text("Zum Löschen nach links wischen.")
         }
         .listRowBackground(Theme.Colors.card)
     }

@@ -72,6 +72,16 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case throttlePosition
     case timingAdvance
     case ambientTemp
+    case shortFuelTrim
+    case longFuelTrim
+    case runTime
+    case fuelLevel
+    case catalystTemp
+    case moduleVoltage
+    case commandedLambda
+    case fuelRate
+    case demandTorque
+    case actualTorque
 
     /// In Phase 4.5 neu. Sie sind zunächst ausgeblendet, damit bestehende Layouts gleich bleiben.
     static let addedInPhase45: Set<TelemetryMetric> = [.speed, .engineLoad, .railPressure, .transmissionTemp]
@@ -83,7 +93,21 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 
     /// Alle nachträglich ergänzten Werte. Gespeicherte Layouts, die sie noch nicht kennen,
     /// blenden sie aus.
-    static var addedLater: Set<TelemetryMetric> { addedInPhase45.union(addedInPhase5) }
+    static var addedLater: Set<TelemetryMetric> {
+        addedInPhase45.union(addedInPhase5).union(addedInPhase6)
+    }
+
+    /// Weitere einfache Standard-PIDs aus Phase 6. Sie sind zunächst ausgeblendet und
+    /// stehen nicht in der Live Activity, damit deren Datenpaket klein bleibt.
+    static let addedInPhase6: Set<TelemetryMetric> = [
+        .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
+        .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque
+    ]
+
+    /// Werte, die für die CarPlay-Kachel wählbar sind.
+    static var carPlayCapable: [TelemetryMetric] {
+        allCases.filter { !addedInPhase6.contains($0) }
+    }
 
     /// Die vier zusätzlichen Standard-PIDs.
     static let bonusSensors: Set<TelemetryMetric> = [.massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp]
@@ -221,6 +245,86 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
                 alternateScale: MetricScale(0, 120, step: 20, minor: 4),
                 smoothingWindow: 4
             )
+        case .shortFuelTrim:
+            return MetricSpec(
+                title: "Kraftstofftrimm kurz", shortLabel: "STFT", symbolName: "plusminus",
+                unit: "%", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(-30, 30, step: 10, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .longFuelTrim:
+            return MetricSpec(
+                title: "Kraftstofftrimm lang", shortLabel: "LTFT", symbolName: "plusminus.circle",
+                unit: "%", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(-30, 30, step: 10, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .runTime:
+            return MetricSpec(
+                title: "Motorlaufzeit", shortLabel: "LAUFZ.", symbolName: "timer",
+                unit: "min", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 3_600, step: 600, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .fuelLevel:
+            return MetricSpec(
+                title: "Tankfüllstand", shortLabel: "TANK", symbolName: "fuelpump",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 100, step: 25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 8
+            )
+        case .catalystTemp:
+            return MetricSpec(
+                title: "Kat-Temperatur", shortLabel: "KAT", symbolName: "flame",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(0, 1_000, step: 200, minor: 4),
+                alternateScale: MetricScale(0, 1_800, step: 300, minor: 3),
+                smoothingWindow: 2
+            )
+        case .moduleVoltage:
+            return MetricSpec(
+                title: "Steuergeräte-Spannung", shortLabel: "ECU V", symbolName: "bolt.car",
+                unit: "V", kind: .plain, fractionDigits: 2,
+                scale: MetricScale(10, 16, step: 1, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 4
+            )
+        case .commandedLambda:
+            return MetricSpec(
+                title: "Soll-Lambda", shortLabel: "λ SOLL", symbolName: "aqi.low",
+                unit: "λ", kind: .plain, fractionDigits: 3,
+                scale: MetricScale(0.5, 1.5, step: 0.25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .fuelRate:
+            return MetricSpec(
+                title: "Kraftstoffverbrauch", shortLabel: "VERBR.", symbolName: "drop.triangle",
+                unit: "L/h", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(0, 60, step: 10, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .demandTorque:
+            return MetricSpec(
+                title: "Wunsch-Drehmoment", shortLabel: "M SOLL", symbolName: "dial.low",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(-25, 125, step: 25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .actualTorque:
+            return MetricSpec(
+                title: "Ist-Drehmoment", shortLabel: "M IST", symbolName: "dial.high",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(-25, 125, step: 25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
         }
     }
 
@@ -234,7 +338,18 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 
     /// Zahlenwert ohne Einheit, zum Beispiel "1,25".
     func formattedValue(_ value: Double) -> String {
-        self == .gear ? Self.gearText(value) : Self.format(value, digits: fractionDigits)
+        switch self {
+        case .gear: return Self.gearText(value)
+        case .runTime: return Self.durationText(value)
+        default: return Self.format(value, digits: fractionDigits)
+        }
+    }
+
+    /// Sekunden als "MM:SS".
+    static func durationText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0, seconds < 1_000_000 else { return "––" }
+        let total = Int(seconds.rounded())
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     /// "N" für den Leerlauf, sonst die Gangnummer.
@@ -262,6 +377,41 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     }
 }
 
+/// Untergruppen der Werte in den Einstellungen.
+enum MetricGroup: String, CaseIterable, Identifiable, Sendable {
+    case engine
+    case temperatures
+    case mixtureElectrics
+    case performance
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .engine: return "Motor & Ladedruck"
+        case .temperatures: return "Temperaturen"
+        case .mixtureElectrics: return "Gemisch & Elektrik"
+        case .performance: return "Performance & Diagnose"
+        }
+    }
+}
+
+extension TelemetryMetric {
+    var group: MetricGroup {
+        switch self {
+        case .boost, .oilPressure, .rpm, .speed, .engineLoad, .railPressure, .gear,
+             .massAirFlow, .throttlePosition:
+            return .engine
+        case .oilTemp, .coolantTemp, .intakeTemp, .transmissionTemp, .ambientTemp, .catalystTemp:
+            return .temperatures
+        case .voltage, .moduleVoltage, .shortFuelTrim, .longFuelTrim, .commandedLambda, .timingAdvance:
+            return .mixtureElectrics
+        case .runTime, .fuelLevel, .fuelRate, .demandTorque, .actualTorque:
+            return .performance
+        }
+    }
+}
+
 // MARK: - Layout-Optionen
 
 enum DashboardLayoutPreset: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
@@ -278,6 +428,34 @@ enum DashboardLayoutPreset: String, CaseIterable, Codable, Hashable, Identifiabl
         case .singleFocus: return "Ein großes Instrument"
         case .digitalGrid: return "Digital-Raster"
         case .compactList: return "Kompakte Liste"
+        }
+    }
+}
+
+/// Wie lange der Höchst- bzw. Tiefstwert gehalten wird.
+enum PeakHoldDuration: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case untilReset
+    case seconds3
+    case seconds5
+    case seconds10
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .untilReset: return "Bis Reset"
+        case .seconds3: return "3 Sek."
+        case .seconds5: return "5 Sek."
+        case .seconds10: return "10 Sek."
+        }
+    }
+
+    var seconds: TimeInterval? {
+        switch self {
+        case .untilReset: return nil
+        case .seconds3: return 3
+        case .seconds5: return 5
+        case .seconds10: return 10
         }
     }
 }
@@ -351,10 +529,15 @@ struct MetricLayout: Codable, Hashable, Sendable {
 /// Design und Layout. Wird als JSON in den normalen UserDefaults gespeichert.
 struct DashboardConfig: Codable, Hashable, Sendable {
     static let carPlayMetricLimits: ClosedRange<Int> = 2...4
+    static let savedColorLimit = 5
+    static let nightDimRange: ClosedRange<Double> = 0.2...1
     static let shiftPointRange: ClosedRange<Double> = 3_000...8_000
 
     // Design
     var accentTheme: AccentTheme = .gtRed
+    var customAccentHex: String = HexColor.defaultCustomHex
+    /// Selbst gespeicherte Farben, höchstens `savedColorLimit`.
+    private(set) var savedCustomColors: [String] = []
     var fontStyle: DisplayFontStyle = .modernRounded
     var fontWeight: FontWeightPreset = .heavy
     var textScale: TextScalePreset = .normal
@@ -376,6 +559,9 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     var shiftPointRPM: Double = 6_200
     var showWarmUpBadge = true
     var showPeaks = true
+    var peakHold: PeakHoldDuration = .untilReset
+    /// Helligkeit des Dashboards, 1 = volle Helligkeit.
+    var nightDimLevel = 1.0
 
     // CarPlay-Kachel
     var carPlayLayout: TileLayout = .grid4
@@ -408,6 +594,50 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         }
     }
 
+    // MARK: Eigene Farben
+
+    /// Die gespeicherte Form des aktiven eigenen Farbwerts ist bereits vorhanden.
+    var isCustomHexSaved: Bool {
+        savedCustomColors.contains(customAccentHex)
+    }
+
+    var canSaveCustomColor: Bool {
+        savedCustomColors.count < Self.savedColorLimit && !isCustomHexSaved
+    }
+
+    mutating func selectCustomColor(_ hex: String) {
+        guard let color = HexColor(hex) else { return }
+        customAccentHex = color.hex
+        accentTheme = .custom
+    }
+
+    mutating func saveCustomColor() {
+        guard canSaveCustomColor, let color = HexColor(customAccentHex) else { return }
+        savedCustomColors.append(color.hex)
+    }
+
+    /// Ersetzt einen Farbplatz durch die gerade aktive Farbe.
+    mutating func overwriteSavedColor(at index: Int) {
+        guard savedCustomColors.indices.contains(index),
+              let color = HexColor(accentTheme.hex(custom: customAccentHex)),
+              !savedCustomColors.contains(color.hex) else { return }
+        savedCustomColors[index] = color.hex
+    }
+
+    mutating func deleteSavedColor(at index: Int) {
+        guard savedCustomColors.indices.contains(index) else { return }
+        savedCustomColors.remove(at: index)
+    }
+
+    /// Übernimmt die Farbplätze, zum Beispiel über ein Zurücksetzen hinweg.
+    mutating func restoreSavedColors(_ colors: [String]) {
+        var result: [String] = []
+        for hex in colors.compactMap({ HexColor($0)?.hex }) where !result.contains(hex) {
+            result.append(hex)
+        }
+        savedCustomColors = Array(result.prefix(Self.savedColorLimit))
+    }
+
     // MARK: Sichtbarkeit und Reihenfolge
 
     /// Aktive Werte in der gewählten Reihenfolge, immer mindestens einer.
@@ -434,6 +664,16 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         let target = index + offset
         guard metricOrder.indices.contains(target) else { return }
         metricOrder.swapAt(index, target)
+    }
+
+    /// Verschiebt einen aktiven Wert vor den vorigen (-1) oder hinter den nächsten (1) aktiven.
+    mutating func moveVisible(_ metric: TelemetryMetric, by offset: Int) {
+        let visible = visibleMetrics
+        guard let position = visible.firstIndex(of: metric),
+              visible.indices.contains(position + offset),
+              let first = metricOrder.firstIndex(of: metric),
+              let second = metricOrder.firstIndex(of: visible[position + offset]) else { return }
+        metricOrder.swapAt(first, second)
     }
 
     // MARK: Instrumenten-Slots
@@ -500,10 +740,20 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         }
     }
 
+    /// Belegt einen Platz der Kachel neu. Ist der Wert schon gewählt, tauschen beide.
+    mutating func setCarPlayMetric(_ metric: TelemetryMetric, at index: Int) {
+        guard carPlayMetrics.indices.contains(index), !TelemetryMetric.addedInPhase6.contains(metric) else { return }
+        if let other = carPlayMetrics.firstIndex(of: metric) {
+            carPlayMetrics.swapAt(index, other)
+        } else {
+            carPlayMetrics[index] = metric
+        }
+    }
+
     /// Bereinigt eine Auswahl: keine Doppelten, 2 bis 4 Einträge.
     static func normalizedCarPlayMetrics(_ metrics: [TelemetryMetric]) -> [TelemetryMetric] {
         var result: [TelemetryMetric] = []
-        for metric in metrics where !result.contains(metric) {
+        for metric in metrics where !result.contains(metric) && !TelemetryMetric.addedInPhase6.contains(metric) {
             result.append(metric)
         }
         for metric in TelemetryMetric.allCases
@@ -520,6 +770,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         case layout, metricOrder, hiddenMetrics, primaryMetric, secondaryMetric, chartMetrics
         case showShiftLight, shiftLightSource, shiftPointRPM, showWarmUpBadge, showPeaks
         case carPlayLayout, carPlayMetrics
+        case customAccentHex, savedCustomColors, peakHold, nightDimLevel
     }
 
     /// Fehlende oder unbekannte Einträge fallen einzeln auf den Standard zurück,
@@ -536,7 +787,20 @@ struct DashboardConfig: Codable, Hashable, Sendable {
                 .compactMap(TelemetryMetric.init(rawValue:))
         }
 
-        accentTheme = read(.accentTheme, or: accentTheme)
+        let storedHex = (try? container.decodeIfPresent(String.self, forKey: .customAccentHex))
+            .flatMap { HexColor($0)?.hex }
+        let accent = AccentTheme.migrated(
+            rawValue: read(.accentTheme, or: accentTheme.rawValue),
+            customHex: storedHex
+        )
+        accentTheme = accent.theme
+        customAccentHex = accent.customHex ?? HexColor.defaultCustomHex
+        restoreSavedColors((try? container.decodeIfPresent([String].self, forKey: .savedCustomColors)) ?? [])
+        peakHold = (try? container.decodeIfPresent(PeakHoldDuration.self, forKey: .peakHold)) ?? .untilReset
+        let dim = (try? container.decodeIfPresent(Double.self, forKey: .nightDimLevel)) ?? 1
+        nightDimLevel = dim.isFinite
+            ? min(max(dim, Self.nightDimRange.lowerBound), Self.nightDimRange.upperBound)
+            : 1
         fontStyle = read(.fontStyle, or: fontStyle)
         fontWeight = read(.fontWeight, or: fontWeight)
         textScale = read(.textScale, or: textScale)

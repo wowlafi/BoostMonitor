@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Ergebnis
 
@@ -75,7 +76,7 @@ struct DiagnosticsView: View {
     @State private var errorText: String?
     @State private var isReading = false
 
-    private var accent: Color { manager.config.accentTheme.color }
+    private var accent: Color { manager.config.accentColor }
 
     private var canRead: Bool {
         manager.dataSourceMode == .obd2 && manager.adapterState.phase == .live && !isReading
@@ -86,6 +87,7 @@ struct DiagnosticsView: View {
             readSection
             if let report {
                 statusSection(report)
+                readinessSection(report)
                 codeSection("Gespeicherte Fehlercodes (Modus 03)", codes: report.storedCodes)
                 codeSection("Schwebende Fehlercodes (Modus 07)", codes: report.pendingCodes)
             }
@@ -147,6 +149,32 @@ struct DiagnosticsView: View {
         .listRowBackground(Theme.Colors.card)
     }
 
+    private func readinessSection(_ report: DiagnosticReport) -> some View {
+        let status = report.monitorStatus
+        let monitors = status?.readiness ?? []
+
+        return Section {
+            if monitors.isEmpty {
+                Text("Das Fahrzeug meldet keine Readiness-Monitore.")
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+            ForEach(monitors) { monitor in
+                LabeledContent(monitor.name) {
+                    Label(
+                        monitor.isReady ? "Bereit" : "Offen",
+                        systemImage: monitor.isReady ? "checkmark.circle.fill" : "clock"
+                    )
+                    .foregroundStyle(monitor.isReady ? Theme.Colors.statusNormal : Theme.Colors.statusCaution)
+                }
+            }
+        } header: {
+            Text(monitors.isEmpty ? "Readiness" : "Readiness · \(status?.isCompressionIgnition == true ? "Diesel" : "Otto")")
+        } footer: {
+            Text("„Offen“ heißt: Die Selbstprüfung ist seit dem letzten Löschen noch nicht durchgelaufen.")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
     private func codeSection(_ title: String, codes: [String]?) -> some View {
         Section(title) {
             if let codes {
@@ -190,5 +218,85 @@ struct DiagnosticsView: View {
                 errorText = error.message
             }
         }
+    }
+}
+
+// MARK: - Interne Adapter-Diagnose
+
+/// Abfragerate, Protokoll und die letzten Zeilen der Roh-Kommunikation. Alles liegt
+/// nur im Arbeitsspeicher, es wird keine Datei angelegt.
+struct AdapterDiagnosticsPanel: View {
+    @Environment(TelemetryManager.self) private var manager
+    @State private var snapshot = AdapterDiagnostics()
+    @State private var didCopy = false
+
+    private static let timeFormat = Date.FormatStyle()
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+        .second(.twoDigits)
+        .secondFraction(.fractional(2))
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("Abfragerate", value: "\(TelemetryMetric.format(snapshot.requestsPerSecond, digits: 1)) Hz")
+            LabeledContent(
+                "Ø Antwortzeit",
+                value: snapshot.averageResponseMilliseconds.map { "\(Int($0.rounded())) ms" } ?? "––"
+            )
+            LabeledContent("Protokoll") {
+                Text(snapshot.protocolName ?? "––")
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+            }
+            Button("Protokoll neu abfragen (ATDP)") {
+                manager.requestAdapterProtocol()
+            }
+            .buttonStyle(.borderless)
+            .disabled(manager.adapterState.phase != .live)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if snapshot.lines.isEmpty {
+                        Text("Noch keine Kommunikation.")
+                    }
+                    // Neueste Zeile oben.
+                    ForEach(snapshot.lines.reversed()) { line in
+                        Text(text(of: line))
+                            .foregroundStyle(line.isSent ? manager.config.accentColor : Theme.Colors.textSecondary)
+                    }
+                }
+                .font(.system(size: 11, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 220)
+
+            HStack {
+                Button(didCopy ? "Kopiert" : "In Zwischenablage kopieren") {
+                    UIPasteboard.general.string = snapshot.lines.map(text(of:)).joined(separator: "\n")
+                    didCopy = true
+                }
+                Spacer()
+                Button("Leeren", role: .destructive) {
+                    manager.clearAdapterTrace()
+                    snapshot.lines = []
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+        .task {
+            while !Task.isCancelled {
+                snapshot = await manager.adapterDiagnostics()
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+                didCopy = false
+            }
+        }
+    }
+
+    private func text(of line: AdapterTraceLine) -> String {
+        "\(line.date.formatted(Self.timeFormat)) \(line.isSent ? "TX" : "RX") \(line.text)"
     }
 }

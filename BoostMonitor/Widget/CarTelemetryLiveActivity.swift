@@ -49,7 +49,7 @@ struct CarTelemetryLiveActivity: Widget {
             } compactLeading: {
                 HStack(spacing: Theme.Spacing.extraSmall) {
                     Image(systemName: first.symbolName)
-                        .foregroundStyle(display.state.accentTheme.color)
+                        .foregroundStyle(display.state.accentColor)
                     Text(display.valueText(first))
                         .monospacedDigit()
                         .foregroundStyle(display.valueColor(first))
@@ -84,7 +84,7 @@ struct CarTelemetryLiveActivity: Widget {
                         .minimumScaleFactor(0.6)
                 }
             }
-            .keylineTint(display.status.needsAttention ? display.status.color : context.state.accentTheme.color)
+            .keylineTint(display.status.needsAttention ? display.status.color : context.state.accentColor)
         }
         // `.small` ist das Layout für das CarPlay-Dashboard (und die Apple Watch).
         .supplementalActivityFamilies([.small])
@@ -320,6 +320,7 @@ private struct LockScreenView: View {
         // Weitere Werte nur, wenn sie wirklich geliefert werden.
         let others = TelemetryMetric.allCases.filter {
             !chosen.contains($0) && !TelemetryMetric.addedInPhase5.contains($0)
+                && !TelemetryMetric.addedInPhase6.contains($0)
                 && display.state.value(for: $0) != nil
         }
         let shown = Array((chosen + others).prefix(6))
@@ -330,7 +331,7 @@ private struct LockScreenView: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.medium) {
             HStack(spacing: Theme.Spacing.medium) {
                 Capsule()
-                    .fill(display.state.accentTheme.color)
+                    .fill(display.state.accentColor)
                     .frame(width: 4, height: 16)
                 Text(display.state.profileName ?? vehicleName)
                     .font(display.font(Theme.FontSize.title))
@@ -391,7 +392,7 @@ private struct TileCell: View {
         HStack(spacing: Theme.Spacing.extraSmall) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(metric.shortLabel)
-                    .foregroundStyle(display.state.accentTheme.color)
+                    .foregroundStyle(display.state.accentColor)
                 Text(display.unitText(metric))
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
@@ -429,7 +430,7 @@ private struct HeroCell: View {
         VStack(spacing: 0) {
             Text("\(metric.shortLabel) \(display.unitText(metric))")
                 .font(display.font(Theme.FontSize.tileLabel + 1))
-                .foregroundStyle(display.state.accentTheme.color)
+                .foregroundStyle(display.state.accentColor)
             Text(display.valueText(metric))
                 .font(display.font(valueSize, .value))
                 .monospacedDigit()

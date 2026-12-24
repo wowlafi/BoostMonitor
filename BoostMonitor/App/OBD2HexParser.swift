@@ -18,6 +18,15 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
     case massAirFlow = 0x10
     case throttlePosition = 0x11
     case ambientAirTemperature = 0x46
+    case shortTermFuelTrim = 0x06
+    case longTermFuelTrim = 0x07
+    case runTimeSinceStart = 0x1F
+    case fuelTankLevel = 0x2F
+    case catalystTemperature = 0x3C
+    case commandedEquivalenceRatio = 0x44
+    case engineFuelRate = 0x5E
+    case driverDemandTorque = 0x61
+    case actualEngineTorque = 0x62
 
     /// Befehl für den Adapter, zum Beispiel "010B".
     var request: String {
@@ -26,10 +35,15 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
 
     var byteCount: Int {
         switch self {
-        case .engineRPM, .controlModuleVoltage, .fuelRailPressure, .massAirFlow: return 2
+        case .engineRPM, .controlModuleVoltage, .fuelRailPressure, .massAirFlow,
+             .runTimeSinceStart, .catalystTemperature, .commandedEquivalenceRatio, .engineFuelRate:
+            return 2
         case .coolantTemperature, .manifoldPressure, .intakeAirTemperature,
              .ambientPressure, .oilTemperature, .engineLoad, .vehicleSpeed,
-             .timingAdvance, .throttlePosition, .ambientAirTemperature: return 1
+             .timingAdvance, .throttlePosition, .ambientAirTemperature,
+             .shortTermFuelTrim, .longTermFuelTrim, .fuelTankLevel,
+             .driverDemandTorque, .actualEngineTorque:
+            return 1
         }
     }
 
@@ -67,6 +81,23 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
         case .controlModuleVoltage:
             let volts = (a * 256 + Double(bytes[1])) / 1_000
             return OBD2HexParser.plausibleVoltage.contains(volts) ? volts : nil
+        case .shortTermFuelTrim, .longTermFuelTrim:
+            return (a - 128) * 100 / 128
+        case .runTimeSinceStart:
+            return a * 256 + Double(bytes[1])
+        case .fuelTankLevel:
+            return a * 100 / 255
+        case .catalystTemperature:
+            let raw = a * 256 + Double(bytes[1])
+            return raw >= 65_535 ? nil : raw / 10 - 40
+        case .commandedEquivalenceRatio:
+            let raw = a * 256 + Double(bytes[1])
+            return raw >= 65_535 ? nil : raw / 32_768
+        case .engineFuelRate:
+            let raw = a * 256 + Double(bytes[1])
+            return raw >= 65_535 ? nil : raw / 20
+        case .driverDemandTorque, .actualEngineTorque:
+            return a - 125
         }
     }
 }
@@ -320,6 +351,19 @@ struct MonitorStatus: Equatable, Sendable {
     let isMalfunctionLampOn: Bool
     /// Anzahl gespeicherter emissionsrelevanter Fehlercodes.
     let storedCodeCount: Int
+    /// Prüfbereitschaft (Readiness). Leer, wenn das Fahrzeug keine meldet.
+    var readiness: [ReadinessMonitor] = []
+    /// Byte B Bit 3: Selbstzünder (Diesel).
+    var isCompressionIgnition = false
+}
+
+/// Ein vom Fahrzeug unterstützter Readiness-Monitor.
+struct ReadinessMonitor: Equatable, Identifiable, Sendable {
+    let name: String
+    /// `false` = Prüfung noch offen.
+    let isReady: Bool
+
+    var id: String { name }
 }
 
 extension OBD2HexParser {
@@ -329,8 +373,52 @@ extension OBD2HexParser {
         guard !statusBytes.isEmpty else { return nil }
         return MonitorStatus(
             isMalfunctionLampOn: statusBytes.contains { $0 & 0x80 != 0 },
-            storedCodeCount: statusBytes.reduce(0) { $0 + Int($1 & 0x7F) }
+            storedCodeCount: statusBytes.reduce(0) { $0 + Int($1 & 0x7F) },
+            readiness: readiness(in: payloads),
+            isCompressionIgnition: payloads.first { $0.count >= 4 }.map { $0[1] & 0x08 != 0 } ?? false
         )
+    }
+
+    /// Readiness nach SAE J1979 aus den Bytes B, C und D. Ein Monitor gilt als bereit,
+    /// wenn ihn jedes Steuergerät, das ihn unterstützt, als abgeschlossen meldet.
+    static func readiness(in payloads: [[UInt8]]) -> [ReadinessMonitor] {
+        // `nil` = Bit reserviert.
+        let spark: [String?] = [
+            "Katalysator", "Katalysator-Heizung", "Tankentlüftung (EVAP)", "Sekundärluft",
+            "Klimakältemittel / Partikelfilter", "Lambdasonde", "Lambdasonden-Heizung", "AGR / Ventiltrieb"
+        ]
+        let diesel: [String?] = [
+            "NMHC-Katalysator", "NOx-Nachbehandlung (SCR)", nil, "Ladedruckregelung",
+            nil, "Abgassensoren", "Partikelfilter", "AGR / Ventiltrieb"
+        ]
+        let continuous = ["Zündaussetzer", "Kraftstoffsystem", "Komponenten"]
+
+        var order: [String] = []
+        var ready: [String: Bool] = [:]
+        func record(_ name: String, _ isReady: Bool) {
+            if let previous = ready[name] {
+                ready[name] = previous && isReady
+            } else {
+                order.append(name)
+                ready[name] = isReady
+            }
+        }
+
+        for payload in payloads where payload.count >= 4 {
+            let b = payload[1]
+            let c = payload[2]
+            let d = payload[3]
+            for (bit, name) in continuous.enumerated() where b & (1 << UInt8(bit)) != 0 {
+                record(name, b & (0x10 << UInt8(bit)) == 0)
+            }
+            let names = b & 0x08 != 0 ? diesel : spark
+            for (bit, name) in names.enumerated() where c & (1 << UInt8(bit)) != 0 {
+                if let name {
+                    record(name, d & (1 << UInt8(bit)) == 0)
+                }
+            }
+        }
+        return order.map { ReadinessMonitor(name: $0, isReady: ready[$0] ?? false) }
     }
 
     /// Kilometerstand aus PID 0121 oder 0131: 256 × A + B.

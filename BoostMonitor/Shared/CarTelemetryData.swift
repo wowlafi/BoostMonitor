@@ -38,6 +38,26 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var timingAdvance: Double? = nil
     /// Außentemperatur in °C.
     var ambientTemperature: Double? = nil
+    /// Kurzzeit-Kraftstofftrimm Bank 1 in Prozent.
+    var shortFuelTrim: Double? = nil
+    /// Langzeit-Kraftstofftrimm Bank 1 in Prozent.
+    var longFuelTrim: Double? = nil
+    /// Motorlaufzeit seit Start in Sekunden.
+    var runTime: Double? = nil
+    /// Tankfüllstand in Prozent.
+    var fuelLevel: Double? = nil
+    /// Katalysatortemperatur Bank 1 Sensor 1 in °C.
+    var catalystTemperature: Double? = nil
+    /// Spannung am Steuergerät in Volt.
+    var moduleVoltage: Double? = nil
+    /// Soll-Lambda (Äquivalenzverhältnis).
+    var commandedLambda: Double? = nil
+    /// Kraftstoffverbrauch in L/h.
+    var fuelRate: Double? = nil
+    /// Wunsch-Drehmoment in Prozent.
+    var demandTorque: Double? = nil
+    /// Ist-Drehmoment in Prozent.
+    var actualTorque: Double? = nil
 
     subscript(metric: TelemetryMetric) -> Double? {
         get {
@@ -58,6 +78,16 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .throttlePosition: return throttlePosition
             case .timingAdvance: return timingAdvance
             case .ambientTemp: return ambientTemperature
+            case .shortFuelTrim: return shortFuelTrim
+            case .longFuelTrim: return longFuelTrim
+            case .runTime: return runTime
+            case .fuelLevel: return fuelLevel
+            case .catalystTemp: return catalystTemperature
+            case .moduleVoltage: return moduleVoltage
+            case .commandedLambda: return commandedLambda
+            case .fuelRate: return fuelRate
+            case .demandTorque: return demandTorque
+            case .actualTorque: return actualTorque
             }
         }
         set {
@@ -78,6 +108,16 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .throttlePosition: throttlePosition = newValue
             case .timingAdvance: timingAdvance = newValue
             case .ambientTemp: ambientTemperature = newValue
+            case .shortFuelTrim: shortFuelTrim = newValue
+            case .longFuelTrim: longFuelTrim = newValue
+            case .runTime: runTime = newValue
+            case .fuelLevel: fuelLevel = newValue
+            case .catalystTemp: catalystTemperature = newValue
+            case .moduleVoltage: moduleVoltage = newValue
+            case .commandedLambda: commandedLambda = newValue
+            case .fuelRate: fuelRate = newValue
+            case .demandTorque: demandTorque = newValue
+            case .actualTorque: actualTorque = newValue
             }
         }
     }
@@ -94,15 +134,26 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
 struct TelemetryPeak: Codable, Hashable, Sendable {
     private(set) var minimum: Double
     private(set) var maximum: Double
+    private var minimumDate: Date
+    private var maximumDate: Date
 
-    init(_ value: Double) {
+    init(_ value: Double, at date: Date = Date()) {
         minimum = value
         maximum = value
+        minimumDate = date
+        maximumDate = date
     }
 
-    mutating func include(_ value: Double) {
-        minimum = min(minimum, value)
-        maximum = max(maximum, value)
+    /// Mit `hold` fällt ein Extremwert nach dieser Zeit auf den aktuellen Wert zurück.
+    mutating func include(_ value: Double, at date: Date, hold: TimeInterval?) {
+        if value <= minimum || hold.map({ date.timeIntervalSince(minimumDate) > $0 }) == true {
+            minimum = value
+            minimumDate = date
+        }
+        if value >= maximum || hold.map({ date.timeIntervalSince(maximumDate) > $0 }) == true {
+            maximum = value
+            maximumDate = date
+        }
     }
 }
 
@@ -116,20 +167,24 @@ struct TelemetryPeaks: Codable, Hashable, Sendable {
         values[metric]
     }
 
-    mutating func include(_ data: CarTelemetryData) {
+    mutating func include(_ data: CarTelemetryData, hold: TimeInterval? = nil) {
         for metric in TelemetryMetric.allCases {
             guard let value = data[metric] else { continue }
             if var peak = values[metric] {
-                peak.include(value)
+                peak.include(value, at: data.timestamp, hold: hold)
                 values[metric] = peak
             } else {
-                values[metric] = TelemetryPeak(value)
+                values[metric] = TelemetryPeak(value, at: data.timestamp)
             }
         }
     }
 
     mutating func reset() {
         values.removeAll()
+    }
+
+    mutating func reset(_ metric: TelemetryMetric) {
+        values[metric] = nil
     }
 }
 

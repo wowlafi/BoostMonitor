@@ -3,11 +3,38 @@ import Observation
 
 // MARK: - CSV-Format
 
-/// Aufbau der Log-Dateien: Semikolon als Trenner und Dezimalkomma, damit ein
-/// deutsches Excel die Datei per Doppelklick richtig öffnet.
-enum CSVLogFormat {
-    static let separator = ";"
+/// Trennzeichen und Dezimalzeichen der Log-Dateien.
+enum CSVDialect: String, CaseIterable, Identifiable, Sendable {
+    /// Semikolon und Dezimalkomma, öffnet sich im deutschen Excel per Doppelklick.
+    case german
+    /// Komma und Dezimalpunkt.
+    case international
 
+    static let storageKey = "csvDialect"
+
+    static var stored: CSVDialect {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(CSVDialect.init(rawValue:)) ?? .german
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .german: return "Deutsches Excel ( ; und , )"
+        case .international: return "International ( , und . )"
+        }
+    }
+
+    var separator: Character {
+        switch self {
+        case .german: return ";"
+        case .international: return ","
+        }
+    }
+}
+
+/// Aufbau der Log-Dateien.
+enum CSVLogFormat {
     private static let columns: [(header: String, metric: TelemetryMetric, digits: Int)] = [
         ("rpm", .rpm, 0),
         ("boost_bar", .boost, 3),
@@ -23,12 +50,22 @@ enum CSVLogFormat {
         ("maf_g_s", .massAirFlow, 2),
         ("throttle_pct", .throttlePosition, 1),
         ("timing_deg", .timingAdvance, 1),
-        ("ambient_temp_C", .ambientTemp, 1)
+        ("ambient_temp_C", .ambientTemp, 1),
+        ("short_fuel_trim_b1_pct", .shortFuelTrim, 1),
+        ("long_fuel_trim_b1_pct", .longFuelTrim, 1),
+        ("run_time_s", .runTime, 0),
+        ("fuel_level_pct", .fuelLevel, 1),
+        ("catalyst_temp_b1s1_C", .catalystTemp, 1),
+        ("module_voltage_V", .moduleVoltage, 3),
+        ("commanded_lambda", .commandedLambda, 3),
+        ("fuel_rate_L_h", .fuelRate, 2),
+        ("demand_torque_pct", .demandTorque, 0),
+        ("actual_torque_pct", .actualTorque, 0)
     ]
 
-    static var header: String {
+    static func header(_ dialect: CSVDialect) -> String {
         (["timestamp_iso8601", "elapsed_s", "profile", "source", "gear"] + columns.map(\.header))
-            .joined(separator: separator)
+            .joined(separator: String(dialect.separator))
     }
 
     static func row(
@@ -36,44 +73,46 @@ enum CSVLogFormat {
         elapsed: TimeInterval,
         profile: String,
         isSimulated: Bool,
-        timestamp: String
+        timestamp: String,
+        dialect: CSVDialect
     ) -> String {
         var fields = [
             timestamp,
-            number(elapsed, digits: 2),
-            escaped(profile),
+            number(elapsed, digits: 2, dialect: dialect),
+            escaped(profile, dialect: dialect),
             isSimulated ? "simulation" : "obd2",
             data.gear.map(TelemetryMetric.gearText) ?? ""
         ]
         // Fehlende Werte bleiben leer, niemals 0.
         fields += columns.map { column in
-            data[column.metric].map { number($0, digits: column.digits) } ?? ""
+            data[column.metric].map { number($0, digits: column.digits, dialect: dialect) } ?? ""
         }
-        return fields.joined(separator: separator)
+        return fields.joined(separator: String(dialect.separator))
     }
 
-    static func number(_ value: Double, digits: Int) -> String {
+    static func number(_ value: Double, digits: Int, dialect: CSVDialect) -> String {
         guard value.isFinite else { return "" }
-        return String(format: "%.\(digits)f", value).replacingOccurrences(of: ".", with: ",")
+        let text = String(format: "%.\(digits)f", value)
+        return dialect == .german ? text.replacingOccurrences(of: ".", with: ",") : text
     }
 
-    static func escaped(_ text: String) -> String {
+    static func escaped(_ text: String, dialect: CSVDialect) -> String {
         let cleaned = text
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
-        guard cleaned.contains(separator) || cleaned.contains("\"") else { return cleaned }
+        guard cleaned.contains(dialect.separator) || cleaned.contains("\"") else { return cleaned }
         return "\"" + cleaned.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
 
     /// Zerlegt eine Zeile wieder in Felder, mit Anführungszeichen.
-    static func fields(of line: String) -> [String] {
+    static func fields(of line: String, separator: Character) -> [String] {
         var result: [String] = []
         var field = ""
         var isQuoted = false
         for character in line {
             if character == "\"" {
                 isQuoted.toggle()
-            } else if character == ";", !isQuoted {
+            } else if character == separator, !isQuoted {
                 result.append(field)
                 field = ""
             } else {
@@ -115,6 +154,8 @@ final class CSVDataLogger {
     @ObservationIgnored private var handle: FileHandle?
     @ObservationIgnored private var fileURL: URL?
     @ObservationIgnored private var buffer = ""
+    /// Gilt für die ganze Datei, auch wenn die Einstellung währenddessen wechselt.
+    @ObservationIgnored private var dialect = CSVDialect.german
     @ObservationIgnored private var lastFlush = Date.distantPast
     @ObservationIgnored private let timestampFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -134,6 +175,7 @@ final class CSVDataLogger {
     func start() {
         guard !isRecording else { return }
         errorMessage = nil
+        dialect = CSVDialect.stored
         let now = Date()
         let nameFormatter = DateFormatter()
         nameFormatter.locale = Locale(identifier: "en_US_POSIX")
@@ -142,7 +184,7 @@ final class CSVDataLogger {
         do {
             try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
             // UTF-8-BOM, damit Excel Umlaute erkennt.
-            try Data(("\u{FEFF}" + CSVLogFormat.header + "\r\n").utf8).write(to: url, options: .withoutOverwriting)
+            try Data(("\u{FEFF}" + CSVLogFormat.header(dialect) + "\r\n").utf8).write(to: url, options: .withoutOverwriting)
             let newHandle = try FileHandle(forWritingTo: url)
             try newHandle.seekToEnd()
             handle = newHandle
@@ -165,7 +207,8 @@ final class CSVDataLogger {
             elapsed: max(data.timestamp.timeIntervalSince(startDate), 0),
             profile: profile,
             isSimulated: isSimulated,
-            timestamp: timestampFormatter.string(from: data.timestamp)
+            timestamp: timestampFormatter.string(from: data.timestamp),
+            dialect: dialect
         ) + "\r\n"
         rowCount += 1
         if Date().timeIntervalSince(lastFlush) >= Self.flushInterval {
@@ -225,6 +268,11 @@ final class CSVDataLogger {
         reload()
     }
 
+    /// Erkennt das Trennzeichen an der Kopfzeile, auch bei älteren Dateien.
+    private static func separator(of header: Substring) -> Character {
+        header.contains(";") ? ";" : ","
+    }
+
     /// Liest nur Anfang und Ende der Datei, auch lange Fahrten bleiben so schnell.
     private static func describe(_ url: URL) -> CSVLogFile {
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
@@ -236,7 +284,7 @@ final class CSVDataLogger {
             let headLines = String(decoding: head, as: UTF8.self)
                 .split(whereSeparator: \.isNewline)
             if headLines.count > 1 {
-                let fields = CSVLogFormat.fields(of: String(headLines[1]))
+                let fields = CSVLogFormat.fields(of: String(headLines[1]), separator: separator(of: headLines[0]))
                 if fields.count > 2 { profile = fields[2] }
             }
             let end = (try? handle.seekToEnd()) ?? 0
@@ -244,8 +292,8 @@ final class CSVDataLogger {
             let tail = (try? handle.readToEnd()) ?? Data()
             let tailLines = String(decoding: tail, as: UTF8.self)
                 .split(whereSeparator: \.isNewline)
-            if let last = tailLines.last {
-                let fields = CSVLogFormat.fields(of: String(last))
+            if let last = tailLines.last, let header = headLines.first {
+                let fields = CSVLogFormat.fields(of: String(last), separator: separator(of: header))
                 if fields.count > 1 {
                     duration = Double(fields[1].replacingOccurrences(of: ",", with: ".")) ?? 0
                 }

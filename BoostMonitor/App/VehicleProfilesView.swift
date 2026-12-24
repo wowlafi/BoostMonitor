@@ -9,7 +9,7 @@ struct VehicleProfilesView: View {
     @State private var pendingDeletion: VehicleProfile?
 
     private var store: VehicleProfileStore { manager.profileStore }
-    private var accent: Color { manager.config.accentTheme.color }
+    private var accent: Color { manager.config.accentColor }
 
     var body: some View {
         Form {

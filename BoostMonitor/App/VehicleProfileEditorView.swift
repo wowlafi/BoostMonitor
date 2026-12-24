@@ -13,7 +13,7 @@ struct VehicleProfileEditorView: View {
         _draft = State(initialValue: profile)
     }
 
-    private var accent: Color { manager.config.accentTheme.color }
+    private var accent: Color { manager.config.accentColor }
 
     var body: some View {
         Form {
@@ -380,7 +380,7 @@ struct VehicleProfileEditorView: View {
 
     private var carPlaySection: some View {
         Section("CarPlay-Kachel (2 bis 4 Werte)") {
-            ForEach(layoutConfig.metricOrder) { metric in
+            ForEach(layoutConfig.metricOrder.filter { !TelemetryMetric.addedInPhase6.contains($0) }) { metric in
                 carPlayRow(metric)
             }
         }

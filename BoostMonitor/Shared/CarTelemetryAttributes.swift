@@ -24,6 +24,8 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
 
         // Darstellung: reist im ContentState mit, damit keine App Group nötig ist.
         var accentTheme: AccentTheme = .gtRed
+        /// Nur die aktive eigene Farbe (7 Byte), nie die gespeicherten Farbplätze.
+        var customAccentHex: String = HexColor.defaultCustomHex
         var fontStyle: DisplayFontStyle = .modernRounded
         /// 2 bis 4 Werte der CarPlay-Kachel in Anzeigereihenfolge.
         var carPlayMetrics: [TelemetryMetric] = [.boost, .oilPressure, .oilTemp, .coolantTemp]
@@ -71,7 +73,13 @@ extension CarTelemetryAttributes.ContentState {
         warningLevel = try container.decode(TelemetryWarningLevel.self, forKey: .warningLevel)
         warningMessage = try container.decode(String.self, forKey: .warningMessage)
 
-        accentTheme = (try? container.decode(AccentTheme.self, forKey: .accentTheme)) ?? .gtRed
+        let storedHex = try? container.decode(String.self, forKey: .customAccentHex)
+        let accent = AccentTheme.migrated(
+            rawValue: (try? container.decode(String.self, forKey: .accentTheme)) ?? AccentTheme.gtRed.rawValue,
+            customHex: storedHex
+        )
+        accentTheme = accent.theme
+        customAccentHex = accent.customHex ?? HexColor.defaultCustomHex
         fontStyle = (try? container.decode(DisplayFontStyle.self, forKey: .fontStyle)) ?? .modernRounded
         let ids = (try? container.decode([String].self, forKey: .carPlayMetrics)) ?? []
         carPlayMetrics = ids.isEmpty
@@ -118,6 +126,7 @@ extension CarTelemetryAttributes.ContentState {
             warningLevel: warning.level,
             warningMessage: warning.message,
             accentTheme: config.accentTheme,
+            customAccentHex: config.customAccentHex,
             fontStyle: config.fontStyle,
             carPlayMetrics: config.carPlayMetrics,
             pressureUnit: settings.pressureUnit,
@@ -156,6 +165,10 @@ extension CarTelemetryAttributes.ContentState {
         case .throttlePosition: return throttlePosition
         case .timingAdvance: return timingAdvance
         case .ambientTemp: return ambientTemperature
+        // Diese Werte reisen bewusst nicht in der Live Activity mit.
+        case .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
+             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
+            return nil
         }
     }
 

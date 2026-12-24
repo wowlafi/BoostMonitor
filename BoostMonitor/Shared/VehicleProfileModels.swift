@@ -94,6 +94,14 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         case .throttlePosition: return 0...100.5
         case .timingAdvance: return -64...64
         case .ambientTemp: return -60...80
+        case .shortFuelTrim, .longFuelTrim: return -100...100
+        case .runTime: return 0...65_535
+        case .fuelLevel: return 0...100.5
+        case .catalystTemp: return -40...1_600
+        case .moduleVoltage: return 0...40
+        case .commandedLambda: return 0...2
+        case .fuelRate: return 0...500
+        case .demandTorque, .actualTorque: return -125...130
         }
     }
 
@@ -518,7 +526,9 @@ extension VehicleProfile {
         case .engineLoad: return 0...100
         case .railPressure: return 0...s.railPressureMaxBar
         case .transmissionTemp: return s.transmissionTempMinC...s.transmissionTempMaxC
-        case .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp:
+        case .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp,
+             .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
+             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
             return metric.valueRange
         }
     }

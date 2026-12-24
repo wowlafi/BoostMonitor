@@ -15,6 +15,7 @@ enum SettingsKey {
     static let obd2AdapterID = "obd2AdapterID"
     static let obd2AdapterName = "obd2AdapterName"
     static let obd2AutoConnect = "obd2AutoConnect"
+    static let liveActivityAutoStart = "liveActivityAutoStart"
     /// Schlüssel aus Phase 3, werden nur noch einmalig übernommen.
     static let shiftLightSource = "shiftLightSource"
     static let shiftPointRPM = "shiftPointRPM"
@@ -179,6 +180,7 @@ struct WarningRule: Sendable {
         case below
     }
 
+    let metric: TelemetryMetric
     let message: String
     let direction: Direction
     /// `nil` = diese Stufe ist im Profil ausgeschaltet.
@@ -218,6 +220,7 @@ struct WarningEvaluator: Sendable {
 
         return [
             WarningRule(
+                metric: .oilPressure,
                 message: "Öldruck zu niedrig",
                 direction: .below,
                 caution: oilPressureLow.map { $0 + WarningLimits.oilPressureMargin },
@@ -230,6 +233,7 @@ struct WarningEvaluator: Sendable {
                 }
             ),
             WarningRule(
+                metric: .coolantTemp,
                 message: "Wassertemperatur zu hoch",
                 direction: .above,
                 caution: limits.coolantTempCautionC,
@@ -238,6 +242,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.coolantTemperature }
             ),
             WarningRule(
+                metric: .oilTemp,
                 message: "Öltemperatur zu hoch",
                 direction: .above,
                 caution: limits.oilTempCautionC,
@@ -246,6 +251,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.oilTemperature }
             ),
             WarningRule(
+                metric: .transmissionTemp,
                 message: "Getriebetemperatur zu hoch",
                 direction: .above,
                 caution: limits.transmissionTempCautionC,
@@ -254,6 +260,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.transmissionTemperature }
             ),
             WarningRule(
+                metric: .boost,
                 message: "Ladedruck zu hoch",
                 direction: .above,
                 caution: limits.boostWarningBar,
@@ -262,6 +269,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.boostPressure }
             ),
             WarningRule(
+                metric: .rpm,
                 message: "Drehzahl zu hoch",
                 direction: .above,
                 caution: limits.rpmWarningRpm,
@@ -270,6 +278,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.engineRPM }
             ),
             WarningRule(
+                metric: .intakeTemp,
                 message: "Ansaugluft zu heiß",
                 direction: .above,
                 caution: limits.intakeTempCautionC,
@@ -278,6 +287,7 @@ struct WarningEvaluator: Sendable {
                 value: { $0.intakeAirTemperature }
             ),
             WarningRule(
+                metric: .voltage,
                 message: "Batteriespannung zu niedrig",
                 direction: .below,
                 caution: voltageLow,
@@ -290,6 +300,7 @@ struct WarningEvaluator: Sendable {
                 }
             ),
             WarningRule(
+                metric: .voltage,
                 message: "Batteriespannung zu niedrig",
                 direction: .below,
                 caution: voltageIdle,
@@ -303,6 +314,7 @@ struct WarningEvaluator: Sendable {
                 }
             ),
             WarningRule(
+                metric: .voltage,
                 message: "Batteriespannung zu hoch",
                 direction: .above,
                 caution: limits.voltageHighV,
@@ -315,6 +327,8 @@ struct WarningEvaluator: Sendable {
 
     private let rules: [WarningRule]
     private var levels: [TelemetryWarningLevel]
+    /// Alle Größen, die beim letzten Durchlauf kritisch waren.
+    private(set) var criticalMetrics: [TelemetryMetric] = []
 
     init(limits: VehicleLimits = VehicleLimits()) {
         let rules = Self.makeRules(limits)
@@ -324,13 +338,18 @@ struct WarningEvaluator: Sendable {
 
     mutating func evaluate(_ data: CarTelemetryData) -> TelemetryWarning {
         var worst = TelemetryWarning.none
+        var critical: [TelemetryMetric] = []
         for (index, rule) in rules.enumerated() {
             let level = rule.level(for: data, previous: levels[index])
             levels[index] = level
+            if level == .critical, !critical.contains(rule.metric) {
+                critical.append(rule.metric)
+            }
             if level > worst.level {
                 worst = TelemetryWarning(level: level, message: rule.message)
             }
         }
+        criticalMetrics = critical
         return worst
     }
 }
@@ -345,6 +364,8 @@ final class TelemetryManager {
     private(set) var peaks = TelemetryPeaks()
     private(set) var connection = TelemetryConnection.disconnected
     private(set) var warning = TelemetryWarning.none
+    /// Alle gerade kritischen Größen, für das Warnbanner.
+    private(set) var criticalMetrics: [TelemetryMetric] = []
     private(set) var isRunning = false
     private(set) var isLiveActivityActive = false
     private(set) var errorMessage: String?
@@ -415,6 +436,10 @@ final class TelemetryManager {
         let current = config
         updatePolling()
         // Nur Änderungen, die in der Live Activity sichtbar sind, lösen ein Update aus.
+        if current.customAccentHex != oldValue.customAccentHex {
+            // Der Farbwähler liefert beim Ziehen viele Werte, darum gebündelt.
+            scheduleActivityRefresh()
+        }
         if current.accentTheme != oldValue.accentTheme
             || current.fontStyle != oldValue.fontStyle
             || current.carPlayLayout != oldValue.carPlayLayout
@@ -430,7 +455,7 @@ final class TelemetryManager {
             UserDefaults.standard.set(dataSourceMode.rawValue, forKey: SettingsKey.dataSourceMode)
             stop()
             // Eine Aufzeichnung endet beim Wechsel der Quelle.
-            if logger.isRecording { toggleRecording() }
+            endRecording()
             obd2Source.stopScan()
             // Simulierte und echte Werte dürfen sich nicht vermischen.
             clearMeasurements()
@@ -524,7 +549,7 @@ final class TelemetryManager {
     /// Übernimmt Akzentfarbe, Kachel-Layout und LED-Leiste aus Phase 3.
     private nonisolated static func migratedDashboardConfig() -> DashboardConfig {
         struct LegacySettings: Decodable {
-            let accentTheme: AccentTheme?
+            let accentTheme: String?
             let tileLayout: TileLayout?
         }
 
@@ -532,7 +557,11 @@ final class TelemetryManager {
         var config = DashboardConfig()
         if let data = defaults.data(forKey: SettingsKey.displaySettings),
            let legacy = try? JSONDecoder().decode(LegacySettings.self, from: data) {
-            config.accentTheme = legacy.accentTheme ?? config.accentTheme
+            if let stored = legacy.accentTheme {
+                let accent = AccentTheme.migrated(rawValue: stored, customHex: nil)
+                config.accentTheme = accent.theme
+                config.customAccentHex = accent.customHex ?? config.customAccentHex
+            }
             config.carPlayLayout = legacy.tileLayout ?? config.carPlayLayout
         }
         if let source = defaults.string(forKey: SettingsKey.shiftLightSource)
@@ -554,7 +583,10 @@ final class TelemetryManager {
     /// Setzt Design und Layout zurück. Einheiten und Warnschwellen bleiben erhalten.
     func resetDashboardConfig() {
         let oldValue = config
+        // Selbst gespeicherte Farben bleiben beim Zurücksetzen erhalten.
+        let savedColors = globalConfig.savedCustomColors
         globalConfig = DashboardConfig()
+        globalConfig.restoreSavedColors(savedColors)
         saveDashboardConfig()
         var active = profile
         if active.usesOwnLayout {
@@ -600,7 +632,7 @@ final class TelemetryManager {
             history.clear()
             smoother = TelemetrySmoother()
             current = nil
-            alerts.resetWarmUp()
+            alerts.stop()
             adapterState.clearDetection()
             obd2Source.resetDetection()
         }
@@ -608,8 +640,10 @@ final class TelemetryManager {
         gearEstimator.reset()
         warningEvaluator = WarningEvaluator(limits: active.limits)
         warning = .none
+        criticalMetrics = []
         if isRunning, connection.isConnected, let current {
             warning = warningEvaluator.evaluate(current)
+            criticalMetrics = warningEvaluator.criticalMetrics
         }
         scheduleActivityRefresh()
     }
@@ -639,6 +673,7 @@ final class TelemetryManager {
         // Während einer Aufzeichnung werden auch die Zusatz-Sensoren mitgeschrieben.
         if logger.isRecording {
             needed.formUnion(TelemetryMetric.bonusSensors)
+            needed.formUnion(TelemetryMetric.addedInPhase6)
             if !active.gearRatios.isEmpty { needed.insert(.gear) }
         }
         if needed.contains(.gear) || isCalibratingGears {
@@ -665,6 +700,36 @@ final class TelemetryManager {
             logger.start()
         }
         updatePolling()
+    }
+
+    /// Schließt eine laufende, manuell gestartete Aufzeichnung. Es wird nie
+    /// automatisch eine neue begonnen.
+    func endRecording() {
+        guard logger.isRecording else { return }
+        logger.stop()
+        updatePolling()
+    }
+
+    // MARK: Adapter-Diagnose
+
+    func adapterDiagnostics() async -> AdapterDiagnostics {
+        await obd2Source.adapterDiagnostics()
+    }
+
+    func clearAdapterTrace() {
+        obd2Source.clearTrace()
+    }
+
+    func requestAdapterProtocol() {
+        obd2Source.requestProtocolName()
+    }
+
+    // MARK: Auto-Start
+
+    /// Beim Öffnen der App: Live Activity starten, wenn gewünscht und noch keine läuft.
+    func appDidEnterForeground() {
+        guard UserDefaults.standard.bool(forKey: SettingsKey.liveActivityAutoStart), activity == nil else { return }
+        startLiveActivity()
     }
 
     func setGearCalibration(active: Bool) {
@@ -756,15 +821,16 @@ final class TelemetryManager {
             errorMessage = "Wähle zuerst in den Einstellungen unter „OBD2-Adapter“ deinen Adapter aus."
             return
         }
-        UserDefaults.standard.set(true, forKey: SettingsKey.obd2AutoConnect)
+        // Nur beim ersten Mal einschalten, danach entscheidet der Schalter in den Einstellungen.
+        if UserDefaults.standard.object(forKey: SettingsKey.obd2AutoConnect) == nil {
+            UserDefaults.standard.set(true, forKey: SettingsKey.obd2AutoConnect)
+        }
         obd2Source.select(id)
         start(source: obd2Source)
     }
 
-    /// Trennt auf Wunsch des Nutzers. Beim nächsten App-Start wird dann nicht
-    /// automatisch verbunden.
+    /// Trennt auf Wunsch des Nutzers.
     func disconnectAdapter() {
-        UserDefaults.standard.set(false, forKey: SettingsKey.obd2AutoConnect)
         stop()
     }
 
@@ -807,10 +873,11 @@ final class TelemetryManager {
         streamTask?.cancel()
         smoother = TelemetrySmoother()
         gearEstimator.reset()
-        alerts.resetWarmUp()
+        alerts.stop()
         warningEvaluator = WarningEvaluator(limits: profile.limits)
         history.clear()
         warning = .none
+        criticalMetrics = []
         errorMessage = nil
         connection = TelemetryConnection(isConnected: false, isSimulated: source.isSimulated)
         isRunning = true
@@ -832,8 +899,9 @@ final class TelemetryManager {
         isRunning = false
         connection = .disconnected
         warning = .none
-        logger.flush()
-        alerts.resetWarmUp()
+        criticalMetrics = []
+        endRecording()
+        alerts.stop()
         updateLiveActivity(force: true)
     }
 
@@ -841,6 +909,15 @@ final class TelemetryManager {
         peaks.reset()
         if isRunning, let current {
             peaks.include(current)
+        }
+        updateLiveActivity(force: true)
+    }
+
+    /// Setzt nur den Peak eines Instruments zurück.
+    func resetPeak(_ metric: TelemetryMetric) {
+        peaks.reset(metric)
+        if isRunning, let current {
+            peaks.include(current, hold: config.peakHold.seconds)
         }
         updateLiveActivity(force: true)
     }
@@ -863,9 +940,10 @@ final class TelemetryManager {
         case .disconnected(let reason):
             connection.isConnected = false
             warning = .none
+            criticalMetrics = []
             gearEstimator.reset()
-            alerts.resetWarmUp()
-            logger.flush()
+            alerts.stop()
+            endRecording()
             if let reason {
                 errorMessage = reason
             }
@@ -894,11 +972,14 @@ final class TelemetryManager {
 
         connection.isConnected = true
         current = smoothed
-        peaks.include(smoothed)
+        peaks.include(smoothed, hold: config.peakHold.seconds)
         history.append(smoothed)
         alerts.evaluate(smoothed, limits: active.limits)
         if newWarning != warning {
             warning = newWarning
+        }
+        if warningEvaluator.criticalMetrics != criticalMetrics {
+            criticalMetrics = warningEvaluator.criticalMetrics
         }
         // Ein Wechsel der Warnstufe wartet nicht auf den nächsten Takt.
         updateLiveActivity(force: levelChanged)

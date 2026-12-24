@@ -104,6 +104,7 @@ private struct EngineSimulation {
     private static let faultDuration = 6.0
 
     // Fahrzyklus
+    private var elapsed = 0.0
     private var isWarm = false
     private var phaseIndex = 0
     private var phaseElapsed = 0.0
@@ -123,6 +124,7 @@ private struct EngineSimulation {
     private var faultElapsed = 0.0
 
     mutating func advance(by dt: Double) -> CarTelemetryData {
+        elapsed += dt
         advancePhase(by: dt)
         advanceEngine(by: dt)
         advanceFault(by: dt)
@@ -244,7 +246,17 @@ private struct EngineSimulation {
             massAirFlow: max(rpm * (0.15 + load) / 40 + Self.noise(0.5), 0),
             throttlePosition: min(max(load * 90 + 10 + Self.noise(1), 0), 100),
             timingAdvance: 30 - load * 18 + Self.noise(0.5),
-            ambientTemperature: Self.ambientTemperature + Self.noise(0.1)
+            ambientTemperature: Self.ambientTemperature + Self.noise(0.1),
+            shortFuelTrim: Self.noise(3),
+            longFuelTrim: 2.3 + Self.noise(0.2),
+            runTime: elapsed.rounded(.down),
+            fuelLevel: max(68 - elapsed / 120, 0),
+            catalystTemperature: 320 + load * 480 + Self.noise(3),
+            moduleVoltage: 14.15 - load * 0.2 + Self.noise(0.02) - voltageFault,
+            commandedLambda: 1 - max(load - 0.6, 0) * 0.45,
+            fuelRate: max(0.7 + rpm / 1_000 * load * 7 + Self.noise(0.1), 0),
+            demandTorque: load * 100,
+            actualTorque: min(max(load * 96 + Self.noise(1.5), -10), 120)
         )
     }
 

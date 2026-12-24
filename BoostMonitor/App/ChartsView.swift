@@ -27,7 +27,8 @@ struct ChartsView: View {
     /// Antippbare Marken, welche der aktiven Werte gezeichnet werden.
     private var metricSelector: some View {
         let selected = manager.config.visibleChartMetrics
-        let accent = manager.config.accentTheme.color
+        let accent = manager.config.accentColor
+        let onAccent = manager.config.onAccentColor
 
         return ScrollView(.horizontal) {
             HStack(spacing: 8) {
@@ -38,7 +39,7 @@ struct ChartsView: View {
                     } label: {
                         Label(metric.title, systemImage: metric.symbolName)
                             .dashFont(13)
-                            .foregroundStyle(isOn ? Color.black : Theme.Colors.textPrimary)
+                            .foregroundStyle(isOn ? onAccent : Theme.Colors.textPrimary)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(isOn ? accent : Theme.Colors.card, in: Capsule())
@@ -96,13 +97,15 @@ struct ChartsView: View {
         case .intakeTemp: return limits.intakeTempCautionC
         case .voltage: return limits.voltageLowRunningV
         case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
-             .timingAdvance, .ambientTemp: return nil
+             .timingAdvance, .ambientTemp, .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel,
+             .catalystTemp, .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque,
+             .actualTorque: return nil
         }
     }
 
     private func color(for metric: TelemetryMetric) -> Color {
         switch metric.spec.kind {
-        case .pressure: return manager.config.accentTheme.color
+        case .pressure: return manager.config.accentColor
         case .temperature: return Theme.Colors.statusCaution
         case .plain: return Theme.Colors.statusNormal
         }

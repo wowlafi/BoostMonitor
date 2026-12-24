@@ -6,20 +6,44 @@ import UIKit
 
 /// Ton-, Haptik- und Sprachhinweise. Die Schalter liegen in den normalen
 /// UserDefaults der App und sind anfangs aus.
+///
+/// Es gibt genau einen Ausgabekanal: Ein einziger Task arbeitet Töne und Ansagen
+/// nacheinander ab, darum kann sich nie etwas überlagern.
 @MainActor
 @Observable
 final class AlertFeedbackManager {
+    /// Was gerade ausgegeben wird.
+    enum Playback: Equatable, Sendable {
+        case critical
+        case warmUp
+        case testHint
+        case testWarning
+
+        var isTest: Bool { self == .testHint || self == .testWarning }
+    }
+
     private static let warmUpKey = "alertWarmUpEnabled"
     private static let speechKey = "alertWarmUpSpeechEnabled"
     private static let criticalKey = "alertCriticalEnabled"
-    private static let criticalCooldown: TimeInterval = 60
     /// So weit muss das Öl wieder abkühlen, bevor der Hinweis erneut kommen kann.
     private static let rearmDistance = 10.0
+    /// Rücksetz-Hysterese der kritischen Temperaturen in °C.
+    private static let criticalHysteresis = 3.0
+    /// Abstand zwischen den Starts zweier Alarm-Sequenzen.
+    private static let repeatInterval: TimeInterval = 11
+    /// Mindestpause nach einer Sequenz, in der Musik wieder normal läuft.
+    private static let minimumPause: TimeInterval = 5
+    /// Größen, die hörbar warnen, in der Reihenfolge der Ansage.
+    private static let audibleMetrics: [TelemetryMetric] = [.coolantTemp, .oilTemp]
 
     var isWarmUpEnabled = UserDefaults.standard.bool(forKey: AlertFeedbackManager.warmUpKey) {
         didSet {
             UserDefaults.standard.set(isWarmUpEnabled, forKey: Self.warmUpKey)
             resetWarmUp()
+            if !isWarmUpEnabled {
+                if pending == .warmUp { pending = nil }
+                if playing == .warmUp { stopPlayback() }
+            }
             onSettingsChange?()
         }
     }
@@ -31,20 +55,53 @@ final class AlertFeedbackManager {
     var isCriticalEnabled = UserDefaults.standard.bool(forKey: AlertFeedbackManager.criticalKey) {
         didSet {
             UserDefaults.standard.set(isCriticalEnabled, forKey: Self.criticalKey)
+            if !isCriticalEnabled {
+                clearCritical()
+                if playing == .critical { stopPlayback() }
+            }
             onSettingsChange?()
         }
     }
 
     private(set) var errorMessage: String?
+    private(set) var playing: Playback?
+    private(set) var activeCriticalMetrics: Set<TelemetryMetric> = []
+    private(set) var acknowledgedCriticalMetrics: Set<TelemetryMetric> = []
+
+    /// Kritische Größen, deren Ton noch nicht quittiert ist.
+    var unacknowledgedCriticalMetrics: Set<TelemetryMetric> {
+        activeCriticalMetrics.subtracting(acknowledgedCriticalMetrics)
+    }
 
     @ObservationIgnored var onSettingsChange: (() -> Void)?
     /// Erst wer unter dem Ziel war, bekommt beim Erreichen den Hinweis.
     @ObservationIgnored private var isWarmUpArmed = false
     @ObservationIgnored private var hasAnnouncedWarmUp = false
-    @ObservationIgnored private var lastCritical = Date.distantPast
+
+    // Einzel-Kanal
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var pending: Playback?
+    @ObservationIgnored private var nextCriticalDate = Date.distantPast
+    /// Größen, die die letzte Sequenz bereits abgedeckt hat.
+    @ObservationIgnored private var announced: Set<TelemetryMetric> = []
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private var speechObserver: SpeechObserver?
+    @ObservationIgnored private var speakingID: ObjectIdentifier?
+    @ObservationIgnored private var isSessionActive = false
     @ObservationIgnored private var deactivationTask: Task<Void, Never>?
+
+    init() {
+        let observer = SpeechObserver { [weak self] id in
+            Task { @MainActor [weak self] in
+                self?.speechEnded(id)
+            }
+        }
+        speechObserver = observer
+        synthesizer.delegate = observer
+    }
+
+    // MARK: Steuerung
 
     /// Neuer Kaltstart- oder Verbindungszyklus.
     func resetWarmUp() {
@@ -52,12 +109,76 @@ final class AlertFeedbackManager {
         hasAnnouncedWarmUp = false
     }
 
+    /// Trennen, Stoppen, Profilwechsel: alles sofort still und Audio-Session frei.
+    func stop() {
+        pending = nil
+        clearCritical()
+        resetWarmUp()
+        stopPlayback()
+    }
+
+    /// Quittiert nur die Größen, die in diesem Moment offen sind.
+    func acknowledge() {
+        let open = unacknowledgedCriticalMetrics
+        guard !open.isEmpty else { return }
+        acknowledgedCriticalMetrics.formUnion(open)
+        announced = []
+        nextCriticalDate = .distantPast
+        if playing == .critical { stopPlayback() }
+    }
+
+    /// Test-Knopf: erneutes Tippen bricht ab, ein echter Alarm hat immer Vorrang.
+    func toggleTest(_ test: Playback) {
+        guard test.isTest, unacknowledgedCriticalMetrics.isEmpty, playing != .critical else { return }
+        let isSameTest = playing == test || pending == test
+        pending = nil
+        stopPlayback()
+        guard !isSameTest else { return }
+        pending = test
+        playing = test
+        startWorker()
+    }
+
     func evaluate(_ data: CarTelemetryData, limits: VehicleLimits) {
+        if isCriticalEnabled {
+            updateCritical(.coolantTemp, value: data.coolantTemperature, limit: limits.coolantTempCriticalC)
+            updateCritical(.oilTemp, value: data.oilTemperature, limit: limits.oilTempCriticalC)
+            if !unacknowledgedCriticalMetrics.isEmpty {
+                // Ein laufender Test weicht dem echten Alarm.
+                if playing?.isTest == true {
+                    pending = nil
+                    stopPlayback()
+                }
+                startWorker()
+            }
+        }
         if isWarmUpEnabled, let target = limits.warmUpOilTempC, let oil = data.oilTemperature {
             evaluateWarmUp(oil: oil, target: target)
         }
-        if isCriticalEnabled {
-            evaluateCritical(data, limits: limits)
+    }
+
+    // MARK: Auswertung
+
+    private func clearCritical() {
+        activeCriticalMetrics = []
+        acknowledgedCriticalMetrics = []
+        announced = []
+        nextCriticalDate = .distantPast
+    }
+
+    private func updateCritical(_ metric: TelemetryMetric, value: Double?, limit: Double?) {
+        guard let value, let limit else {
+            // Ohne Messwert kein Alarm, die Quittierung bleibt bestehen.
+            if activeCriticalMetrics.contains(metric) { activeCriticalMetrics.remove(metric) }
+            announced.remove(metric)
+            return
+        }
+        if value >= limit {
+            if !activeCriticalMetrics.contains(metric) { activeCriticalMetrics.insert(metric) }
+        } else if value < limit - Self.criticalHysteresis {
+            if activeCriticalMetrics.contains(metric) { activeCriticalMetrics.remove(metric) }
+            if acknowledgedCriticalMetrics.contains(metric) { acknowledgedCriticalMetrics.remove(metric) }
+            announced.remove(metric)
         }
     }
 
@@ -71,84 +192,224 @@ final class AlertFeedbackManager {
         } else if isWarmUpArmed {
             isWarmUpArmed = false
             hasAnnouncedWarmUp = true
-            playWarmUpHint()
+            // Harmlose Hinweise werden bei aktivem Alarm verworfen.
+            guard activeCriticalMetrics.isEmpty, pending == nil else { return }
+            pending = .warmUp
+            startWorker()
         }
     }
 
-    private func evaluateCritical(_ data: CarTelemetryData, limits: VehicleLimits) {
-        func exceeds(_ value: Double?, _ limit: Double?) -> Bool {
-            guard let value, let limit else { return false }
-            return value >= limit
+    // MARK: Einzel-Kanal
+
+    private func startWorker() {
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            await self?.runQueue()
         }
-        guard exceeds(data.oilTemperature, limits.oilTempCriticalC)
-            || exceeds(data.coolantTemperature, limits.coolantTempCriticalC),
-            Date().timeIntervalSince(lastCritical) >= Self.criticalCooldown else { return }
-        lastCritical = Date()
-        playCriticalWarning()
     }
 
-    // MARK: Ausgabe
+    private func runQueue() async {
+        while !Task.isCancelled {
+            let open = unacknowledgedCriticalMetrics
+            if !open.isEmpty {
+                if Date() >= nextCriticalDate || !open.isSubset(of: announced) {
+                    await playCriticalSequence()
+                } else {
+                    // Pause zwischen zwei Sequenzen: Musik läuft wieder normal.
+                    releaseSession()
+                    await pause(milliseconds: 200)
+                }
+            } else if let request = pending {
+                pending = nil
+                await perform(request)
+            } else {
+                break
+            }
+        }
+        // Nach einem Abbruch gehört der Kanal schon jemand anderem.
+        guard !Task.isCancelled else { return }
+        playing = nil
+        releaseSession()
+        worker = nil
+    }
 
-    func playWarmUpHint() {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        play(ToneFactory.wave(notes: [(880, 0.16), (1_320, 0.22)], volume: 0.5))
+    private func playCriticalSequence() async {
+        let start = Date()
+        playing = .critical
+        announced = unacknowledgedCriticalMetrics
+        nextCriticalDate = start.addingTimeInterval(Self.repeatInterval)
+        criticalHaptics()
+        await playTone(Self.criticalWave)
+        guard !Task.isCancelled else { return }
         if isSpeechEnabled {
-            let utterance = AVSpeechUtterance(string: "Öl warm")
-            utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
-            utterance.preUtteranceDelay = 0.5
-            synthesizer.speak(utterance)
+            let open = unacknowledgedCriticalMetrics
+            let names = Self.audibleMetrics.filter { open.contains($0) }.map(\.title)
+            if !names.isEmpty {
+                await speak("Achtung: \(names.joined(separator: " und ")) kritisch")
+                guard !Task.isCancelled else { return }
+            }
         }
+        // Während der Sequenz hinzugekommene Werte sind damit ebenfalls abgedeckt.
+        announced = unacknowledgedCriticalMetrics
+        nextCriticalDate = max(
+            start.addingTimeInterval(Self.repeatInterval),
+            Date().addingTimeInterval(Self.minimumPause)
+        )
+        playing = nil
     }
 
-    func playCriticalWarning() {
+    private func perform(_ request: Playback) async {
+        switch request {
+        case .critical:
+            return
+        case .warmUp:
+            guard activeCriticalMetrics.isEmpty else { return }
+            playing = .warmUp
+            await playHint()
+        case .testHint:
+            playing = .testHint
+            await playHint()
+        case .testWarning:
+            playing = .testWarning
+            criticalHaptics()
+            await playTone(Self.criticalWave)
+            guard !Task.isCancelled else { return }
+            if isSpeechEnabled {
+                await speak("Test: Wassertemperatur kritisch")
+            }
+        }
+        guard !Task.isCancelled else { return }
+        playing = nil
+    }
+
+    private func playHint() async {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        await playTone(ToneFactory.wave(notes: [(880, 0.16), (1_320, 0.22)], volume: 0.5))
+        guard !Task.isCancelled, isSpeechEnabled else { return }
+        await speak("Öl warm")
+    }
+
+    private func criticalHaptics() {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
-        let beep: [(Double, Double)] = [(1_760, 0.18), (0, 0.08)]
-        play(ToneFactory.wave(notes: beep + beep + beep + beep, volume: 0.95))
     }
 
-    /// Andere Wiedergabe wird nur leiser und danach wieder normal.
-    private func play(_ wave: Data) {
-        deactivationTask?.cancel()
-        errorMessage = nil
+    /// Sechs kräftige Töne, rund 3,6 Sekunden.
+    private static var criticalWave: Data {
+        let beep: [(Double, Double)] = [(1_760, 0.38), (0, 0.22)]
+        return ToneFactory.wave(notes: Array(repeating: beep, count: 6).flatMap { $0 }, volume: 0.95)
+    }
+
+    /// Wartet, bis der Ton vollständig abgespielt ist.
+    private func playTone(_ wave: Data) async {
+        guard activateSession() else { return }
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
-            try session.setActive(true)
             let newPlayer = try AVAudioPlayer(data: wave)
             player = newPlayer
             newPlayer.play()
         } catch {
             errorMessage = "Ton konnte nicht abgespielt werden: \(error.localizedDescription)"
+            return
         }
-        deactivateWhenFinished()
+        for _ in 0..<100 {
+            await pause(milliseconds: 100)
+            if Task.isCancelled || player?.isPlaying != true { break }
+        }
     }
 
-    /// Gibt die Audio-Session nach Ton und Ansage wieder frei, damit andere Musik
-    /// ihre normale Lautstärke zurückbekommt. Es läuft nie eine Stille-Schleife.
-    private func deactivateWhenFinished() {
-        deactivationTask = Task { [weak self] in
-            // Zweimal in Folge still, damit die Pause vor der Ansage nicht als Ende zählt.
-            var idleChecks = 0
-            while idleChecks < 2 {
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, let self else { return }
-                let isBusy = self.player?.isPlaying == true || self.synthesizer.isSpeaking
-                idleChecks = isBusy ? 0 : idleChecks + 1
-            }
-            self?.player = nil
+    /// Wartet auf die Rückmeldung des `AVSpeechSynthesizerDelegate`.
+    private func speak(_ text: String) async {
+        guard activateSession() else { return }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
+        utterance.preUtteranceDelay = 0.2
+        let id = ObjectIdentifier(utterance)
+        speakingID = id
+        synthesizer.speak(utterance)
+        // Obergrenze, falls iOS die Rückmeldung einmal nicht liefert.
+        for _ in 0..<150 {
+            await pause(milliseconds: 100)
+            if Task.isCancelled || speakingID != id { break }
+        }
+    }
 
+    private func speechEnded(_ id: ObjectIdentifier) {
+        if speakingID == id { speakingID = nil }
+    }
+
+    private func pause(milliseconds: Int) async {
+        // Ein Abbruch beendet die Wartezeit sofort, die Aufrufer prüfen `isCancelled`.
+        try? await Task.sleep(for: .milliseconds(milliseconds))
+    }
+
+    private func stopPlayback() {
+        worker?.cancel()
+        worker = nil
+        player?.stop()
+        player = nil
+        speakingID = nil
+        synthesizer.stopSpeaking(at: .immediate)
+        playing = nil
+        releaseSession()
+        if pending != nil { startWorker() }
+    }
+
+    // MARK: Audio-Session
+
+    /// Andere Wiedergabe wird nur leiser und danach wieder normal.
+    private func activateSession() -> Bool {
+        deactivationTask?.cancel()
+        deactivationTask = nil
+        guard !isSessionActive else { return true }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            try session.setActive(true)
+            isSessionActive = true
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = "Ton konnte nicht abgespielt werden: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// Gibt die Audio-Session frei, damit andere Musik ihre normale Lautstärke
+    /// zurückbekommt. Es läuft nie eine Stille-Schleife.
+    private func releaseSession() {
+        guard isSessionActive, deactivationTask == nil else { return }
+        deactivationTask = Task { [weak self] in
             // iOS lehnt das Deaktivieren ab, solange die Sprachausgabe noch ausklingt.
-            for _ in 0..<5 {
-                guard !Task.isCancelled else { return }
+            for _ in 0..<8 {
+                guard !Task.isCancelled, let self else { return }
                 do {
                     try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                    return
+                    self.isSessionActive = false
+                    break
                 } catch {
-                    try? await Task.sleep(for: .milliseconds(500))
+                    try? await Task.sleep(for: .milliseconds(400))
                 }
             }
+            guard !Task.isCancelled else { return }
+            self?.deactivationTask = nil
         }
+    }
+}
+
+/// Meldet das Ende einer Ansage. Hält selbst keinen veränderlichen Zustand.
+private final class SpeechObserver: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private let onEnd: @Sendable (ObjectIdentifier) -> Void
+
+    init(onEnd: @escaping @Sendable (ObjectIdentifier) -> Void) {
+        self.onEnd = onEnd
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        onEnd(ObjectIdentifier(utterance))
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        onEnd(ObjectIdentifier(utterance))
     }
 }
 

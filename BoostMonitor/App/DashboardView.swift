@@ -6,6 +6,12 @@ struct DashboardView: View {
     @Environment(TelemetryManager.self) private var manager
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingRecording = false
+    @State private var isShowingDimmer = false
+    @State private var isLockRequested = false
+    @State private var isLandscape = false
+
+    /// Die Tastensperre gibt es nur im Querformat.
+    private var isLocked: Bool { isLockRequested && isLandscape }
 
     var body: some View {
         GeometryReader { proxy in
@@ -17,9 +23,20 @@ struct DashboardView: View {
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
+            .onChange(of: proxy.size.width > proxy.size.height, initial: true) { _, landscape in
+                isLandscape = landscape
+            }
         }
         .background(Theme.Colors.background.ignoresSafeArea())
+        // Nacht-Dimmer: nur ein Schleier, Antippen geht hindurch.
+        .overlay {
+            Color.black
+                .opacity(1 - config.nightDimLevel)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .top) { notice }
+        .overlay(alignment: .top) { dimmerPanel }
         .animation(.easeInOut(duration: 0.25), value: manager.profileNotice)
         .sheet(isPresented: $isShowingRecording) {
             NavigationStack {
@@ -63,6 +80,81 @@ struct DashboardView: View {
         .accessibilityLabel("Aufzeichnungen")
     }
 
+    // MARK: Nacht-Dimmer und Tastensperre
+
+    private var dimLevel: Binding<Double> {
+        Binding(
+            get: { manager.config.nightDimLevel },
+            set: { manager.config.nightDimLevel = $0 }
+        )
+    }
+
+    /// Tippen öffnet den Regler, Doppeltipp stellt sofort 100 % ein.
+    private var dimChip: some View {
+        Image(systemName: config.nightDimLevel < 1 ? "moon.fill" : "moon")
+            .dashFont(13)
+            .foregroundStyle(config.nightDimLevel < 1 ? accent : Theme.Colors.textPrimary)
+            .frame(width: 40, height: 30)
+            .background(Theme.Colors.card, in: Capsule())
+            .contentShape(Capsule())
+            .onTapGesture(count: 2) {
+                manager.config.nightDimLevel = 1
+                isShowingDimmer = false
+            }
+            .onTapGesture { isShowingDimmer.toggle() }
+            .accessibilityLabel("Nacht-Dimmer")
+            .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private var dimmerPanel: some View {
+        if isShowingDimmer {
+            HStack(spacing: 10) {
+                Image(systemName: "sun.min")
+                Slider(value: dimLevel, in: DashboardConfig.nightDimRange, step: 0.05) {
+                    Text("Helligkeit")
+                }
+                Text("\(Int((config.nightDimLevel * 100).rounded())) %")
+                    .monospacedDigit()
+                    .frame(width: 48, alignment: .trailing)
+                Button("100 %") {
+                    manager.config.nightDimLevel = 1
+                }
+                .buttonStyle(.bordered)
+                Button {
+                    isShowingDimmer = false
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .frame(width: 30, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Regler schließen")
+            }
+            .dashFont(13)
+            .padding(10)
+            .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.top, 52)
+        }
+    }
+
+    private var lockChip: some View {
+        Image(systemName: isLocked ? "lock.fill" : "lock.open")
+            .dashFont(13)
+            .foregroundStyle(isLocked ? config.onAccentColor : Theme.Colors.textPrimary)
+            .frame(width: 44, height: 30)
+            .background(isLocked ? accent : Theme.Colors.card, in: Capsule())
+            .contentShape(Capsule())
+            // Entsperren nur bewusst: Doppeltipp oder gedrückt halten.
+            .onTapGesture(count: 2) { isLockRequested = false }
+            .onTapGesture {
+                if !isLocked { isLockRequested = true }
+            }
+            .onLongPressGesture(minimumDuration: 0.6) { isLockRequested = false }
+            .accessibilityLabel(isLocked ? "Tastensperre aufheben" : "Tasten sperren")
+            .accessibilityAddTraits(.isButton)
+    }
+
     // MARK: Fahrzeug-Profil
 
     @ViewBuilder
@@ -70,7 +162,7 @@ struct DashboardView: View {
         if let text = manager.profileNotice {
             Label(text, systemImage: "car.badge.gearshape")
                 .dashFont(14, .value)
-                .foregroundStyle(.black)
+                .foregroundStyle(config.onAccentColor)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
                 .background(accent, in: Capsule())
@@ -112,7 +204,7 @@ struct DashboardView: View {
 
     private var config: DashboardConfig { manager.config }
     private var settings: DisplaySettings { manager.displaySettings }
-    private var accent: Color { manager.config.accentTheme.color }
+    private var accent: Color { manager.config.accentColor }
 
     /// Alle sichtbaren Werte, die nicht in einem großen Instrument stehen.
     private func remainingMetrics(excluding used: [TelemetryMetric]) -> [TelemetryMetric] {
@@ -133,6 +225,7 @@ struct DashboardView: View {
                 HStack(spacing: 8) {
                     profileChip
                     logChip
+                    dimChip
                 }
                 header
                 messages
@@ -182,7 +275,11 @@ struct DashboardView: View {
             shiftLight
             HStack(spacing: 8) {
                 profileChip
+                    .disabled(isLocked)
                 logChip
+                    .disabled(isLocked)
+                dimChip
+                lockChip
             }
             messages
             landscapeContent
@@ -259,6 +356,11 @@ struct DashboardView: View {
             accent: accent,
             showPeak: config.showPeaks
         )
+        .modifier(peakReset(metric))
+    }
+
+    private func peakReset(_ metric: TelemetryMetric) -> PeakResetModifier {
+        PeakResetModifier(isEnabled: !isLocked) { manager.resetPeak(metric) }
     }
 
     private func row(_ metric: TelemetryMetric) -> some View {
@@ -268,6 +370,7 @@ struct DashboardView: View {
             accent: accent,
             showPeak: config.showPeaks
         )
+        .modifier(peakReset(metric))
     }
 
     private func chunked(_ metrics: [TelemetryMetric], into size: Int) -> [[TelemetryMetric]] {
@@ -295,6 +398,7 @@ struct DashboardView: View {
                             showPeak: config.showPeaks,
                             valueSize: valueSize
                         )
+                        .modifier(peakReset(metric))
                     }
                     if !fillsLastRow {
                         ForEach(line.count..<columns, id: \.self) { _ in
@@ -317,6 +421,7 @@ struct DashboardView: View {
                             cardStyle: config.cardStyle,
                             accent: accent
                         )
+                        .modifier(peakReset(metric))
                     }
                 }
             }
@@ -343,6 +448,7 @@ struct DashboardView: View {
         .lineLimit(1)
         .minimumScaleFactor(0.5)
         .frame(maxHeight: .infinity)
+        .modifier(peakReset(metric))
     }
 
     @ViewBuilder
@@ -400,7 +506,9 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var messages: some View {
-        if manager.warning.level != .normal {
+        if !bannerCriticalMetrics.isEmpty {
+            criticalBanner
+        } else if manager.warning.level != .normal {
             Label(manager.warning.message, systemImage: "exclamationmark.triangle.fill")
                 .dashFont(16, .value)
                 .foregroundStyle(.black)
@@ -434,6 +542,44 @@ struct DashboardView: View {
         }
     }
 
+    /// Alle kritischen Größen: aus den Warnregeln und vom Ton-Alarm.
+    private var bannerCriticalMetrics: [TelemetryMetric] {
+        let audible = manager.alerts.activeCriticalMetrics
+        return TelemetryMetric.allCases.filter { manager.criticalMetrics.contains($0) || audible.contains($0) }
+    }
+
+    private var criticalBanner: some View {
+        let open = manager.alerts.unacknowledgedCriticalMetrics.count
+        let names = bannerCriticalMetrics.map(\.title).joined(separator: " · ")
+
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.octagon.fill")
+            Text("Kritisch: \(names)")
+                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if open > 0 {
+                Button {
+                    manager.alerts.acknowledge()
+                } label: {
+                    Text(open > 1 ? "Ton quittieren (\(open))" : "Ton quittieren")
+                        .lineLimit(1)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                        .background(Color.black, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .dashFont(16, .value)
+        .foregroundStyle(.black)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .background(Theme.Colors.statusCritical, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
     // MARK: Steuerung
 
     private func controls(compact: Bool) -> some View {
@@ -443,6 +589,7 @@ struct DashboardView: View {
                 systemImage: manager.isRunning ? "stop.fill" : "play.fill",
                 isActive: manager.isRunning,
                 accent: accent,
+                onAccent: config.onAccentColor,
                 compact: compact
             ) {
                 manager.toggleDataSource()
@@ -452,6 +599,7 @@ struct DashboardView: View {
                 systemImage: manager.isLiveActivityActive ? "car.fill" : "car",
                 isActive: manager.isLiveActivityActive,
                 accent: accent,
+                onAccent: config.onAccentColor,
                 compact: compact
             ) {
                 manager.toggleLiveActivity()
@@ -461,6 +609,7 @@ struct DashboardView: View {
                 systemImage: "arrow.counterclockwise",
                 isActive: false,
                 accent: accent,
+                onAccent: config.onAccentColor,
                 compact: compact
             ) {
                 manager.resetPeaks()
@@ -472,11 +621,14 @@ struct DashboardView: View {
                 systemImage: manager.logger.isRecording ? "stop.circle.fill" : "record.circle",
                 isActive: manager.logger.isRecording,
                 accent: Theme.Colors.statusCritical,
+                onAccent: .black,
                 compact: compact
             ) {
                 manager.toggleRecording()
             }
         }
+        .disabled(isLocked)
+        .opacity(isLocked ? 0.45 : 1)
     }
 }
 
@@ -487,6 +639,7 @@ private struct ControlButton: View {
     let systemImage: String
     let isActive: Bool
     let accent: Color
+    let onAccent: Color
     let compact: Bool
     let action: () -> Void
 
@@ -502,7 +655,7 @@ private struct ControlButton: View {
                         .minimumScaleFactor(0.7)
                 }
             }
-            .foregroundStyle(isActive ? Color.black : Theme.Colors.textPrimary)
+            .foregroundStyle(isActive ? onAccent : Theme.Colors.textPrimary)
             .frame(maxWidth: .infinity, minHeight: compact ? 38 : 50)
             .background(
                 isActive ? accent : Theme.Colors.card,
@@ -562,7 +715,7 @@ private struct WarmUpBadge: View {
     private var color: Color {
         guard let oilTemperature else { return Theme.Colors.textInactive }
         if isWarm { return Theme.Colors.statusNormal }
-        return oilTemperature >= target - 20 ? Theme.Colors.statusCaution : AccentTheme.oemBlue.color
+        return oilTemperature >= target - 20 ? Theme.Colors.statusCaution : AccentTheme.oemBlue.color(customHex: HexColor.defaultCustomHex)
     }
 }
 
@@ -603,5 +756,20 @@ private struct ShiftLightBar: View {
             }
         }
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Peak-Reset per Doppeltipp
+
+private struct PeakResetModifier: ViewModifier {
+    let isEnabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                if isEnabled { action() }
+            }
     }
 }
