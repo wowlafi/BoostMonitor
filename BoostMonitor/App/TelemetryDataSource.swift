@@ -8,7 +8,7 @@ enum TelemetryEvent: Sendable {
     /// Die FIN wurde nach dem Verbindungsaufbau erkannt.
     case vehicleIdentified(String)
     case sample(CarTelemetryData)
-    case disconnected(reason: String?)
+    case disconnected(reason: L10n?)
 }
 
 /// Gemeinsame Schnittstelle für Simulator und Bluetooth-Anbindung.

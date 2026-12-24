@@ -17,14 +17,14 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .connection: return "Verbindung & Adapter"
-        case .vehicle: return "Fahrzeug-Profile & Gang"
-        case .design: return "Design & Schrift"
-        case .layout: return "Layout & Sichtbare Werte"
-        case .carPlay: return "CarPlay-Kachel"
-        case .alerts: return "Warnschwellen, Ton & Haptik"
-        case .recording: return "Aufzeichnung & CSV"
-        case .system: return "System & Automation"
+        case .connection: return tr(.sectionConnection)
+        case .vehicle: return tr(.sectionVehicle)
+        case .design: return tr(.sectionDesign)
+        case .layout: return tr(.sectionLayout)
+        case .carPlay: return tr(.carPlayTile)
+        case .alerts: return tr(.sectionAlerts)
+        case .recording: return tr(.sectionRecording)
+        case .system: return tr(.sectionSystem)
         }
     }
 
@@ -44,41 +44,42 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 
 /// Suchbegriffe je Zeile. Die Suche findet einen Bereich über seine Zeilen.
 private enum Keywords {
-    static let scan = "suche scan stopp geräteliste adapter verbinden trennen bluetooth"
-    static let ambient = "umgebungsdruck fallback höhe"
-    static let sensors = "unterstützte sensoren pid"
-    static let adapterDiagnostics = "adapter diagnose protokoll atdp hz antwortzeit tx rx zwischenablage"
+    static let scan = "suche scan stopp geräteliste adapter verbinden trennen bluetooth search stop device list connect disconnect"
+    static let ambient = "umgebungsdruck fallback höhe ambient pressure altitude expert experte"
+    static let sensors = "unterstützte sensoren pid supported sensors"
+    static let adapterDiagnostics = "adapter diagnose protokoll atdp hz antwortzeit tx rx zwischenablage diagnostics protocol response time clipboard expert experte tuner"
 
-    static let profiles = "fahrzeug profile verwaltung export import fin"
-    static let gear = "gang kalibrierung skalen sonder pid editor bearbeiten"
+    static let profiles = "fahrzeug profile verwaltung export import fin garage vehicle profiles manage vin"
+    static let gear = "gang kalibrierung skalen sonder pid editor bearbeiten gear calibration scales custom edit"
 
-    static let preview = "vorschau"
-    static let color = "farbe akzent colorpicker hex speichern weiß silber rot blau preset"
-    static let font = "schrift schriftart schriftstärke textgröße"
-    static let style = "karten stil instrumenten stil zeiger bogen balken"
-    static let peakHold = "peak hold timer schleppzeiger max reset"
+    static let preview = "vorschau preview"
+    static let color = "farbe akzent colorpicker hex speichern weiß silber rot blau preset color accent save white silver red blue"
+    static let font = "schrift schriftart schriftstärke textgröße font weight text size"
+    static let style = "karten stil instrumenten stil zeiger bogen balken card style gauge needle arc bar"
+    static let peakHold = "peak hold timer schleppzeiger max reset drag pointer"
 
-    static let dashboard = "layout vorlage dashboard instrument slot"
-    static let shiftLight = "shift light leiste schaltpunkt drehzahl"
-    static let extras = "warmfahr anzeige peak werte anzeigen"
-    static let units = "einheiten druck temperatur bar psi celsius fahrenheit"
-    static let order = "reihenfolge sortieren werte"
+    static let dashboard = "layout vorlage dashboard instrument slot template"
+    static let shiftLight = "shift light leiste schaltpunkt drehzahl shift point rpm"
+    static let extras = "warmfahr anzeige peak werte anzeigen warm-up show values"
+    static let units = "einheiten druck temperatur bar psi celsius fahrenheit units pressure temperature"
+    static let order = "reihenfolge sortieren werte order sort values"
 
-    static let carPlay = "carplay kachel anordnung werte platz"
+    static let carPlay = "carplay kachel anordnung werte platz tile arrangement values slot"
 
-    static let thresholds = "warnschwellen öltemperatur wassertemperatur getriebe warmfahr standardwerte"
-    static let sound = "ton haptik sprache ansage warnton hinweis test kritisch alarm quittieren"
+    static let thresholds = "warnschwellen öltemperatur wassertemperatur getriebe warmfahr standardwerte warning thresholds oil coolant transmission defaults"
+    static let sound = "ton haptik sprache ansage warnton hinweis test kritisch alarm quittieren sound haptic voice announcement warning critical mute"
 
-    static let diagnostics = "diagnose fehlercodes fehlerspeicher readiness mil"
-    static let recording = "aufzeichnung aufnahme logs csv"
-    static let dialect = "csv trennzeichen dezimal excel format"
+    static let diagnostics = "diagnose fehlercodes fehlerspeicher readiness mil diagnostics fault codes"
+    static let recording = "aufzeichnung aufnahme logs csv recording"
+    static let dialect = "csv trennzeichen dezimal excel format separator decimal"
 
-    static let awake = "display wach halten bildschirm"
-    static let autoStart = "auto start live activity app start kurzbefehl automation"
-    static let autoConnect = "adapter automatisch verbinden auto connect"
-    static let reset = "design layout zurücksetzen"
+    static let awake = "display wach halten bildschirm keep screen awake"
+    static let autoStart = "auto start live activity app start kurzbefehl automation shortcut"
+    static let language = "sprache language deutsch english englisch german"
+    static let autoConnect = "adapter automatisch verbinden auto connect automatically"
+    static let reset = "design layout zurücksetzen reset"
 
-    static let status = "quelle simulation adapter verbindung status fahrzeug profil live activity carplay"
+    static let status = "quelle simulation adapter verbindung status fahrzeug profil live activity carplay source connection vehicle profile"
 
     static func all(for section: SettingsSection) -> String {
         let rows: [String]
@@ -90,7 +91,7 @@ private enum Keywords {
         case .carPlay: rows = [carPlay]
         case .alerts: rows = [thresholds, sound]
         case .recording: rows = [diagnostics, recording, dialect]
-        case .system: rows = [awake, autoStart, autoConnect, reset]
+        case .system: rows = [language, awake, autoStart, autoConnect, reset]
         }
         return rows.joined(separator: " ")
     }
@@ -109,6 +110,8 @@ struct SettingsView: View {
     @State private var isOrderOpen = false
     @State private var isSensorListOpen = false
     @State private var isAdapterDiagnosticsOpen = false
+    @State private var isExpertOpen = false
+    @AppStorage(Haptics.storageKey) private var isHapticsEnabled = true
     @State private var query = ""
     @State private var isConfirmingReset = false
 
@@ -137,12 +140,12 @@ struct SettingsView: View {
             .dashFont(16)
             .scrollContentBackground(.hidden)
             .background(Theme.Colors.background)
-            .navigationTitle("Einstellungen")
+            .navigationTitle(tr(.settings))
             .navigationBarTitleDisplayMode(.inline)
             .searchable(
                 text: $query,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Einstellung oder Sensor suchen"
+                prompt: tr(.searchPrompt)
             )
         }
         // Beim nächsten Öffnen ist wieder alles eingeklappt.
@@ -152,6 +155,7 @@ struct SettingsView: View {
             isOrderOpen = false
             isSensorListOpen = false
             isAdapterDiagnosticsOpen = false
+            isExpertOpen = false
         }
     }
 
@@ -167,7 +171,7 @@ struct SettingsView: View {
 
     private func matchesSensor(_ section: SettingsSection) -> Bool {
         switch section {
-        case .connection: return manager.adapterState.sensors.contains { matches($0.title) || matches($0.request) }
+        case .connection: return manager.adapterState.sensors.contains { matches($0.title) || matches($0.requestText) }
         case .layout: return TelemetryMetric.allCases.contains(where: matchesMetric)
         case .vehicle, .design, .carPlay, .alerts, .recording, .system: return false
         }
@@ -188,15 +192,15 @@ struct SettingsView: View {
         Section {
             HStack {
                 Button {
-                    expanded = Set(SettingsSection.allCases)
+                    withAnimation(.easeInOut(duration: 0.25)) { expanded = Set(SettingsSection.allCases) }
                 } label: {
-                    Label("Alle aufklappen", systemImage: "chevron.down.2")
+                    Label(tr(.expandAll), systemImage: "chevron.down.2")
                 }
                 Spacer()
                 Button {
-                    expanded = []
+                    withAnimation(.easeInOut(duration: 0.25)) { expanded = [] }
                 } label: {
-                    Label("Alle zuklappen", systemImage: "chevron.up.2")
+                    Label(tr(.collapseAll), systemImage: "chevron.up.2")
                 }
             }
             .buttonStyle(.borderless)
@@ -210,10 +214,12 @@ struct SettingsView: View {
             get: { isSearching || expanded.contains(section) },
             set: { isOpen in
                 guard !isSearching else { return }
-                if isOpen {
-                    expanded.insert(section)
-                } else {
-                    expanded.remove(section)
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    if isOpen {
+                        expanded.insert(section)
+                    } else {
+                        expanded.remove(section)
+                    }
                 }
             }
         )
@@ -264,20 +270,20 @@ struct SettingsView: View {
         case .design:
             return "\(config.accentTheme.title) · \(config.fontStyle.title)"
         case .layout:
-            return "\(config.visibleMetrics.count) / \(TelemetryMetric.allCases.count) aktiv"
+            return tr(.activeCount(config.visibleMetrics.count, TelemetryMetric.allCases.count))
         case .carPlay:
-            return "\(config.carPlayMetrics.count) Werte · \(config.carPlayLayout.title)"
+            return "\(tr(.valueCount(config.carPlayMetrics.count))) · \(config.carPlayLayout.title)"
         case .alerts:
             let isOn = manager.alerts.isCriticalEnabled || manager.alerts.isWarmUpEnabled
             let oil = manager.profile.limits.oilTempCautionC.map {
-                " · Öl \(manager.displaySettings.formatted($0, for: .oilTemp))"
+                " · \(tr(.oil)) \(manager.displaySettings.formatted($0, for: .oilTemp))"
             }
-            return (isOn ? "Ton an" : "Ton aus") + (oil ?? "")
+            return (isOn ? tr(.soundOn) : tr(.soundOff)) + (oil ?? "")
         case .recording:
-            if manager.logger.isRecording { return "Aufnahme läuft" }
-            return csvDialect == .german ? "CSV deutsch" : "CSV international"
+            if manager.logger.isRecording { return tr(.recordingActive) }
+            return csvDialect == .german ? tr(.csvShortGerman) : "CSV international"
         case .system:
-            return autoStartActivity ? "Auto-Start an" : "Auto-Start aus"
+            return autoStartActivity ? tr(.autoStartOn) : tr(.autoStartOff)
         }
     }
 
@@ -287,7 +293,7 @@ struct SettingsView: View {
         @Bindable var manager = manager
 
         return Section {
-            Picker("Quelle", selection: $manager.dataSourceMode) {
+            Picker(tr(.source), selection: $manager.dataSourceMode) {
                 Text("Simulation").tag(DataSourceMode.simulation)
                 Text("Adapter").tag(DataSourceMode.obd2)
             }
@@ -307,7 +313,7 @@ struct SettingsView: View {
                 .buttonStyle(.borderless)
             }
 
-            Picker("Fahrzeug", selection: Binding(
+            Picker(tr(.vehicle), selection: Binding(
                 get: { manager.profileStore.activeID },
                 set: { manager.activateProfile($0) }
             )) {
@@ -317,7 +323,7 @@ struct SettingsView: View {
             }
             .pickerStyle(.menu)
 
-            Toggle("Live Activity (CarPlay-Kachel)", isOn: Binding(
+            Toggle(tr(.liveActivityToggle), isOn: Binding(
                 get: { manager.isLiveActivityActive },
                 set: { isOn in
                     if isOn {
@@ -331,7 +337,7 @@ struct SettingsView: View {
             if let errorMessage = manager.errorMessage {
                 Text(errorMessage)
                     .foregroundStyle(Theme.Colors.statusCritical)
-                Button("Meldung ausblenden") {
+                Button(tr(.hideMessage)) {
                     manager.clearError()
                 }
             }
@@ -345,8 +351,8 @@ struct SettingsView: View {
     }
 
     private var dataSourceButtonTitle: String {
-        if manager.isRunning { return "Stopp" }
-        return manager.dataSourceMode == .simulation ? "Starten" : "Verbinden"
+        if manager.isRunning { return tr(.stop) }
+        return manager.dataSourceMode == .simulation ? tr(.start) : tr(.connect)
     }
 
     // MARK: 1. Verbindung und Adapter
@@ -358,36 +364,28 @@ struct SettingsView: View {
         if show(.connection, Keywords.scan) {
             if manager.dataSourceMode == .obd2 {
                 adapterStatusRow(state)
-                Button(state.isScanning ? "Suche stoppen" : "Nach Adaptern suchen") {
+                Button(state.isScanning ? tr(.stopScan) : tr(.scan)) {
                     manager.toggleAdapterScan()
                 }
                 ForEach(sortedDevices(state)) { device in
                     deviceRow(device, state: state)
                 }
                 if manager.isRunning {
-                    Button("Trennen", role: .destructive) {
+                    Button(tr(.disconnect), role: .destructive) {
                         manager.disconnectAdapter()
                     }
                 }
-                Text("Tippe auf deinen Adapter, um ihn zu verbinden. Nötig ist ein Adapter mit Bluetooth LE, eine Kopplung in den iOS-Einstellungen ist nicht erforderlich.")
+                Text(tr(.adapterHint))
                     .dashFont(12)
                     .foregroundStyle(Theme.Colors.textSecondary)
             } else {
-                Text("Stelle oben die Quelle auf „Adapter“, um zu suchen und zu verbinden.")
+                Text(tr(.switchToAdapter))
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
         }
-        if show(.connection, Keywords.ambient) {
-            Picker("Umgebungsdruck-Fallback", selection: ambientFallback) {
-                ForEach(AmbientPressureFallback.allCases) { fallback in
-                    Text(fallback.title).tag(fallback)
-                }
-            }
-            .pickerStyle(.menu)
-        }
         if show(.connection, Keywords.sensors) || matchesSensor(.connection) {
             DisclosureGroup(
-                "Unterstützte Sensoren dieses Fahrzeugs",
+                tr(.supportedSensors),
                 isExpanded: Binding(
                     get: { isSensorListOpen || (isSearching && matchesSensor(.connection)) },
                     set: { isSensorListOpen = $0 }
@@ -396,14 +394,34 @@ struct SettingsView: View {
                 sensorRows(state)
             }
         }
-        if show(.connection, Keywords.adapterDiagnostics) {
-            DisclosureGroup("Adapter-Diagnose", isExpanded: $isAdapterDiagnosticsOpen) {
-                if manager.dataSourceMode == .obd2 {
-                    AdapterDiagnosticsPanel()
-                } else {
-                    Text("Nur mit dem OBD2-Adapter als Quelle.")
-                        .foregroundStyle(Theme.Colors.textSecondary)
+        if show(.connection, Keywords.ambient) || show(.connection, Keywords.adapterDiagnostics) {
+            DisclosureGroup(isExpanded: Binding(
+                get: { isSearching || isExpertOpen },
+                set: { isOpen in
+                    guard !isSearching else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) { isExpertOpen = isOpen }
                 }
+            )) {
+                if show(.connection, Keywords.ambient) {
+                    Picker(tr(.ambientFallback), selection: ambientFallback) {
+                        ForEach(AmbientPressureFallback.allCases) { fallback in
+                            Text(fallback.title).tag(fallback)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                if show(.connection, Keywords.adapterDiagnostics) {
+                    DisclosureGroup(tr(.adapterDiagnostics), isExpanded: $isAdapterDiagnosticsOpen) {
+                        if manager.dataSourceMode == .obd2 {
+                            AdapterDiagnosticsPanel()
+                        } else {
+                            Text(tr(.onlyWithAdapter))
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                        }
+                    }
+                }
+            } label: {
+                Label(tr(.expert), systemImage: "wrench.adjustable")
             }
         }
     }
@@ -419,7 +437,7 @@ struct SettingsView: View {
                 ProgressView()
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.bluetoothProblem ?? state.phase.title)
+                Text(state.bluetoothProblem?.text ?? state.phase.title)
                 if let detail = statusDetail(state) {
                     Text(detail)
                         .dashFont(12)
@@ -433,14 +451,14 @@ struct SettingsView: View {
         guard state.bluetoothProblem == nil else { return nil }
         switch state.phase {
         case .connecting:
-            return "Steckt der Adapter und ist er mit keinem anderen Gerät verbunden?"
+            return tr(.detailConnecting)
         case .detectingVehicle:
-            return "Das kann beim ersten Mal bis zu 20 Sekunden dauern."
+            return tr(.detailDetecting)
         case .waitingForVehicle:
             let voltage = state.standbyVoltage.map {
-                " Batterie: \(manager.displaySettings.formatted($0, for: .voltage))"
+                " \(TelemetryMetric.voltage.title): \(manager.displaySettings.formatted($0, for: .voltage))"
             }
-            return "Adapter ist verbunden, das Auto antwortet noch nicht." + (voltage ?? "")
+            return tr(.detailWaiting) + (voltage ?? "")
         case .idle, .preparingAdapter, .live:
             return nil
         }
@@ -458,7 +476,7 @@ struct SettingsView: View {
     private func deviceRow(_ device: OBD2Device, state: OBD2AdapterState) -> some View {
         let isActive = manager.isRunning && state.activeDeviceID == device.id
         let signal = device.signalStrength.map { "\($0) dBm" }
-        let kind = device.isCompatible ? "OBD2-kompatibel" : "Anderes Bluetooth-Gerät"
+        let kind = device.isCompatible ? tr(.obdCompatible) : tr(.otherDevice)
 
         return Button {
             manager.connectAdapter(device.id)
@@ -483,41 +501,41 @@ struct SettingsView: View {
     }
 
     private func deviceStatus(isActive: Bool, phase: OBD2Phase) -> String {
-        guard isActive else { return "Verbinden" }
-        return phase == .idle || phase == .connecting ? "Verbinde …" : "Verbunden"
+        guard isActive else { return tr(.connect) }
+        return phase == .idle || phase == .connecting ? tr(.connecting) : tr(.connected)
     }
 
     @ViewBuilder
     private func sensorRows(_ state: OBD2AdapterState) -> some View {
-        let found = state.sensors.filter { matches($0.title) || matches($0.request) }
+        let found = state.sensors.filter { matches($0.title) || matches($0.requestText) }
         let sensors = isSearching && !found.isEmpty ? found : state.sensors
 
         if state.sensors.isEmpty {
-            Text("Wird nach dem Verbinden bei eingeschalteter Zündung angezeigt.")
+            Text(tr(.sensorsAfterConnect))
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
         ForEach(sensors) { sensor in
             HStack {
                 Text(sensor.title)
                 Spacer()
-                Text(sensor.request)
+                Text(sensor.requestText)
                     .dashFont(12)
                     .foregroundStyle(Theme.Colors.textSecondary)
                 Image(systemName: sensor.isSupported ? "checkmark.circle.fill" : "xmark.circle")
                     .foregroundStyle(sensor.isSupported ? Theme.Colors.statusNormal : Theme.Colors.textInactive)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(sensor.title) \(sensor.isSupported ? "unterstützt" : "nicht unterstützt")")
+            .accessibilityLabel("\(sensor.title) \(sensor.isSupported ? tr(.supported) : tr(.notSupported))")
         }
         if state.hasReachedSensorLimit {
-            Text("Der Drucksensor hat sein Limit von 255 kPa erreicht (rund 1,5 bar Ladedruck). Höhere Werte kann dieses Auto über den Standard nicht melden.")
+            Text(tr(.sensorLimitReached))
                 .foregroundStyle(Theme.Colors.statusCaution)
         }
         if state.isLikelyNaturallyAspirated {
-            Text("Auch bei Volllast entsteht kein Überdruck. Vermutlich ist das ein Saugmotor, angezeigt wird dann der Saugrohr-Unterdruck.")
+            Text(tr(.naturallyAspirated))
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
-        Text("Nicht unterstützte Werte erscheinen als „n/a“ und lösen keine Warnung aus.")
+        Text(tr(.unsupportedHint))
             .dashFont(12)
             .foregroundStyle(Theme.Colors.textSecondary)
     }
@@ -530,16 +548,16 @@ struct SettingsView: View {
             NavigationLink {
                 VehicleProfilesView()
             } label: {
-                Label("Profile verwalten, Export & Import", systemImage: "car.2")
+                Label(tr(.openGarage), systemImage: "car.2")
             }
         }
         if show(.vehicle, Keywords.gear) {
             NavigationLink {
                 VehicleProfileEditorView(profile: manager.profile)
             } label: {
-                Label("„\(manager.profile.name)“ bearbeiten & Gang anlernen", systemImage: "slider.horizontal.3")
+                Label(tr(.editProfile(manager.profile.name)), systemImage: "slider.horizontal.3")
             }
-            Text("Skalen, Warnschwellen, Gänge und Sonder-PIDs gelten je Fahrzeug.")
+            Text(tr(.perVehicleHint))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -555,22 +573,32 @@ struct SettingsView: View {
             DesignPreview(config: manager.config, settings: manager.displaySettings)
         }
         if show(.design, Keywords.color) {
-            AccentColorEditor()
+            if manager.profile.accentOverride != nil {
+                Text(tr(.ownColorHint(manager.profile.name)))
+                    .dashFont(12)
+                    .foregroundStyle(Theme.Colors.statusCaution)
+            }
+            AccentColorEditor(
+                theme: manager.config.accentTheme,
+                customHex: manager.config.customAccentHex,
+                selectPreset: { manager.config.accentTheme = $0 },
+                selectCustom: { manager.config.selectCustomColor($0) }
+            )
         }
         if show(.design, Keywords.font) {
-            Picker("Schriftart", selection: $manager.config.fontStyle) {
+            Picker(tr(.fontFamily), selection: $manager.config.fontStyle) {
                 ForEach(DisplayFontStyle.allCases) { style in
                     Text(style.title).tag(style)
                 }
             }
             .pickerStyle(.menu)
-            Picker("Schriftstärke", selection: $manager.config.fontWeight) {
+            Picker(tr(.fontWeightLabel), selection: $manager.config.fontWeight) {
                 ForEach(FontWeightPreset.allCases) { weight in
                     Text(weight.title).tag(weight)
                 }
             }
             .pickerStyle(.menu)
-            Picker("Textgröße", selection: $manager.config.textScale) {
+            Picker(tr(.textSize), selection: $manager.config.textScale) {
                 ForEach(TextScalePreset.allCases) { scale in
                     Text(scale.title).tag(scale)
                 }
@@ -578,13 +606,13 @@ struct SettingsView: View {
             .pickerStyle(.menu)
         }
         if show(.design, Keywords.style) {
-            Picker("Karten-Stil", selection: $manager.config.cardStyle) {
+            Picker(tr(.cardStyleLabel), selection: $manager.config.cardStyle) {
                 ForEach(CardSurfaceStyle.allCases) { style in
                     Text(style.title).tag(style)
                 }
             }
             .pickerStyle(.menu)
-            Picker("Instrumenten-Stil", selection: $manager.config.gaugeStyle) {
+            Picker(tr(.gaugeStyleLabel), selection: $manager.config.gaugeStyle) {
                 ForEach(GaugeVisualStyle.allCases) { style in
                     Text(style.title).tag(style)
                 }
@@ -592,13 +620,13 @@ struct SettingsView: View {
             .pickerStyle(.menu)
         }
         if show(.design, Keywords.peakHold) {
-            Picker("Peak-Hold-Timer", selection: $manager.config.peakHold) {
+            Picker(tr(.peakHold), selection: $manager.config.peakHold) {
                 ForEach(PeakHoldDuration.allCases) { duration in
                     Text(duration.title).tag(duration)
                 }
             }
             .pickerStyle(.menu)
-            Text("Doppeltipp auf ein Instrument setzt dessen Peak sofort zurück.")
+            Text(tr(.peakHint))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -611,14 +639,14 @@ struct SettingsView: View {
         @Bindable var manager = manager
 
         if show(.layout, Keywords.dashboard) {
-            Picker("Layout-Vorlage", selection: $manager.config.layout) {
+            Picker(tr(.layoutTemplate), selection: $manager.config.layout) {
                 ForEach(DashboardLayoutPreset.allCases) { layout in
                     Text(layout.title).tag(layout)
                 }
             }
             .pickerStyle(.menu)
             if manager.config.layout == .classic || manager.config.layout == .singleFocus {
-                Picker("Slot 1", selection: Binding(
+                Picker(tr(.slot(1)), selection: Binding(
                     get: { manager.config.slot1 },
                     set: { manager.config.setSlot1($0) }
                 )) {
@@ -629,7 +657,7 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
             }
             if manager.config.layout == .classic, let second = manager.config.slot2 {
-                Picker("Slot 2", selection: Binding(
+                Picker(tr(.slot(2)), selection: Binding(
                     get: { second },
                     set: { manager.config.setSlot2($0) }
                 )) {
@@ -640,15 +668,15 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
             }
             if manager.profile.usesOwnLayout {
-                Text("„\(manager.profile.name)“ hat ein eigenes Layout. Werte, Reihenfolge, Instrumente und CarPlay-Auswahl gelten nur für dieses Fahrzeug.")
+                Text(tr(.ownLayoutHint(manager.profile.name)))
                     .dashFont(12)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
         }
         if show(.layout, Keywords.shiftLight) {
-            Toggle("Shift-Light-Leiste", isOn: $manager.config.showShiftLight)
+            Toggle(tr(.shiftLightBar), isOn: $manager.config.showShiftLight)
             if manager.config.showShiftLight {
-                Picker("Shift-Light-Quelle", selection: $manager.config.shiftLightSource) {
+                Picker(tr(.shiftLightSource), selection: $manager.config.shiftLightSource) {
                     ForEach(ShiftLightSource.allCases) { source in
                         Text(source.title).tag(source)
                     }
@@ -656,29 +684,29 @@ struct SettingsView: View {
                 .pickerStyle(.menu)
                 if manager.config.shiftLightSource == .engineRPM {
                     VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent("Schaltpunkt") {
+                        LabeledContent(tr(.shiftPoint)) {
                             Text("\(Int(manager.profile.scales.shiftLightRedlineRpm)) rpm")
                                 .monospacedDigit()
                         }
                         Slider(value: shiftPoint, in: shiftPointRange, step: 100) {
-                            Text("Schaltpunkt")
+                            Text(tr(.shiftPoint))
                         }
                     }
                 }
             }
         }
         if show(.layout, Keywords.extras) {
-            Toggle("Warmfahr-Anzeige", isOn: $manager.config.showWarmUpBadge)
-            Toggle("Peak-Werte anzeigen", isOn: $manager.config.showPeaks)
+            Toggle(tr(.warmUpDisplay), isOn: $manager.config.showWarmUpBadge)
+            Toggle(tr(.showPeaks), isOn: $manager.config.showPeaks)
         }
         if show(.layout, Keywords.units) {
-            Picker("Druck", selection: $manager.displaySettings.pressureUnit) {
+            Picker(tr(.pressure), selection: $manager.displaySettings.pressureUnit) {
                 ForEach(PressureUnit.allCases) { unit in
                     Text(unit.symbol).tag(unit)
                 }
             }
             .pickerStyle(.menu)
-            Picker("Temperatur", selection: $manager.displaySettings.temperatureUnit) {
+            Picker(tr(.temperature), selection: $manager.displaySettings.temperatureUnit) {
                 ForEach(TemperatureUnit.allCases) { unit in
                     Text(unit.symbol).tag(unit)
                 }
@@ -689,14 +717,14 @@ struct SettingsView: View {
             metricGroup(group)
         }
         if show(.layout, Keywords.order) {
-            DisclosureGroup("Reihenfolge der aktiven Werte", isExpanded: $isOrderOpen) {
+            DisclosureGroup(tr(.orderOfValues), isExpanded: $isOrderOpen) {
                 ForEach(manager.config.visibleMetrics) { metric in
                     orderRow(metric)
                 }
             }
         }
         if !isSearching {
-            Text("Mindestens ein Wert bleibt aktiv. Vom Auto werden nur sichtbare Werte abgefragt, ausgeblendete können deshalb nicht warnen.")
+            Text(tr(.visibleHint))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -765,7 +793,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless)
             .disabled(visible.first == metric)
-            .accessibilityLabel("\(metric.title) nach oben")
+            .accessibilityLabel(tr(.moveUp(metric.title)))
 
             Button {
                 manager.config.moveVisible(metric, by: 1)
@@ -775,7 +803,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless)
             .disabled(visible.last == metric)
-            .accessibilityLabel("\(metric.title) nach unten")
+            .accessibilityLabel(tr(.moveDown(metric.title)))
         }
     }
 
@@ -787,14 +815,14 @@ struct SettingsView: View {
         let selection = manager.config.carPlayMetrics
         let limits = DashboardConfig.carPlayMetricLimits
 
-        Picker("Anordnung", selection: $manager.config.carPlayLayout) {
+        Picker(tr(.arrangement), selection: $manager.config.carPlayLayout) {
             ForEach(TileLayout.allCases) { layout in
                 Text(layout.title).tag(layout)
             }
         }
         .pickerStyle(.menu)
         ForEach(selection.indices, id: \.self) { index in
-            Picker("Platz \(index + 1)", selection: Binding(
+            Picker(tr(.position(index + 1)), selection: Binding(
                 get: { selection.indices.contains(index) ? selection[index] : .boost },
                 set: { manager.config.setCarPlayMetric($0, at: index) }
             )) {
@@ -805,14 +833,14 @@ struct SettingsView: View {
             .pickerStyle(.menu)
         }
         HStack {
-            Button("Wert hinzufügen") {
+            Button(tr(.addValue)) {
                 if let next = TelemetryMetric.carPlayCapable.first(where: { !selection.contains($0) }) {
                     manager.config.toggleCarPlayMetric(next)
                 }
             }
             .disabled(selection.count >= limits.upperBound)
             Spacer()
-            Button("Letzten entfernen") {
+            Button(tr(.removeLast)) {
                 if let last = selection.last {
                     manager.config.toggleCarPlayMetric(last)
                 }
@@ -829,43 +857,43 @@ struct SettingsView: View {
         @Bindable var alerts = manager.alerts
 
         if show(.alerts, Keywords.thresholds) {
-            Text("Schwellen für „\(manager.profile.name)“")
+            Text(tr(.thresholdsFor(manager.profile.name)))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
             limitSlider(
-                "Öltemperatur-Warnung",
+                tr(.oilTempWarning),
                 caution: \.oilTempCautionC,
                 critical: \.oilTempCriticalC,
                 base: 100...145
             )
             limitSlider(
-                "Wassertemperatur-Warnung",
+                tr(.coolantWarning),
                 caution: \.coolantTempCautionC,
                 critical: \.coolantTempCriticalC,
                 base: 95...120
             )
             limitSlider(
-                "Getriebetemperatur-Warnung",
+                tr(.transmissionWarning),
                 caution: \.transmissionTempCautionC,
                 critical: \.transmissionTempCriticalC,
                 base: 90...140
             )
-            limitSlider("Warmfahr-Temperatur (Öl)", caution: \.warmUpOilTempC, critical: nil, base: 50...90)
-            Button("Standardwerte wiederherstellen") {
+            limitSlider(tr(.warmUpTemperature), caution: \.warmUpOilTempC, critical: nil, base: 50...90)
+            Button(tr(.restoreDefaults)) {
                 update { $0.limits = VehicleLimits() }
             }
         }
         if show(.alerts, Keywords.sound) {
-            Toggle("Warmfahr-Hinweis", isOn: $alerts.isWarmUpEnabled)
-            Toggle("Kritische Temperaturwarnung", isOn: $alerts.isCriticalEnabled)
+            Toggle(tr(.warmUpHint), isOn: $alerts.isWarmUpEnabled)
+            Toggle(tr(.criticalWarning), isOn: $alerts.isCriticalEnabled)
             if alerts.isWarmUpEnabled || alerts.isCriticalEnabled {
-                Toggle("Zusätzlich Sprachansage", isOn: $alerts.isSpeechEnabled)
+                Toggle(tr(.voiceAnnouncement), isOn: $alerts.isSpeechEnabled)
             }
-            Button(alerts.playing == .testHint ? "Test-Hinweis stoppen" : "Test-Hinweis abspielen") {
+            Button(alerts.playing == .testHint ? tr(.stopTestHint) : tr(.playTestHint)) {
                 alerts.toggleTest(.testHint)
             }
             .disabled(!alerts.unacknowledgedCriticalMetrics.isEmpty)
-            Button(alerts.playing == .testWarning ? "Test-Warnton stoppen" : "Test-Warnton abspielen") {
+            Button(alerts.playing == .testWarning ? tr(.stopTestWarning) : tr(.playTestWarning)) {
                 alerts.toggleTest(.testWarning)
             }
             .disabled(!alerts.unacknowledgedCriticalMetrics.isEmpty)
@@ -873,7 +901,13 @@ struct SettingsView: View {
                 Text(errorMessage)
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
-            Text("Der kritische Alarm wiederholt sich etwa alle 11 Sekunden, bis du ihn im Cockpit quittierst. Die rote Warnung bleibt sichtbar. Mit dem Adapter ertönt er auch bei gesperrtem iPhone, mit der Simulation nur bei geöffneter App. Vibration gibt es nur bei geöffneter App. Weitere Schwellen und „Kritisch“-Werte stehen im Profil-Editor.")
+            Text(tr(.alarmExplanation))
+                .dashFont(12)
+                .foregroundStyle(Theme.Colors.textSecondary)
+        }
+        if show(.alerts, Keywords.sound) {
+            Toggle(tr(.hapticFeedback), isOn: $isHapticsEnabled)
+            Text(tr(.hapticHint))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -884,18 +918,18 @@ struct SettingsView: View {
     @ViewBuilder
     private var recordingContent: some View {
         if show(.recording, Keywords.diagnostics) || show(.recording, Keywords.recording) {
-            Label("Diagnose, Logs und Timer findest du im Tab „Tools“.", systemImage: "wrench.and.screwdriver")
+            Label(tr(.toolsHint), systemImage: "wrench.and.screwdriver")
                 .dashFont(13)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
         if show(.recording, Keywords.dialect) {
-            Picker("CSV-Format", selection: $csvDialect) {
+            Picker(tr(.csvFormat), selection: $csvDialect) {
                 ForEach(CSVDialect.allCases) { dialect in
                     Text(dialect.title).tag(dialect)
                 }
             }
             .pickerStyle(.menu)
-            Text("CSV-Dateien entstehen nur, wenn du die Aufnahme selbst startest.")
+            Text(tr(.csvOnlyOnDemand))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -905,30 +939,41 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var systemContent: some View {
+        @Bindable var manager = manager
+
+        if show(.system, Keywords.language) {
+            // Bewusst zweisprachig beschriftet, damit man immer zurückfindet.
+            Picker("Sprache / Language", selection: $manager.config.appLanguage) {
+                Text("System").tag(AppLanguage.system)
+                Text("Deutsch").tag(AppLanguage.de)
+                Text("English").tag(AppLanguage.en)
+            }
+            .pickerStyle(.menu)
+        }
         if show(.system, Keywords.awake) {
-            Toggle("Display wach halten", isOn: $keepDisplayAwake)
+            Toggle(tr(.keepAwake), isOn: $keepDisplayAwake)
         }
         if show(.system, Keywords.autoStart) {
-            Toggle("Live Activity beim App-Start starten", isOn: $autoStartActivity)
+            Toggle(tr(.autoStartActivity), isOn: $autoStartActivity)
         }
         if show(.system, Keywords.autoConnect) {
-            Toggle("Zuletzt verbundenen Adapter automatisch verbinden", isOn: $autoConnect)
+            Toggle(tr(.autoConnectAdapter), isOn: $autoConnect)
         }
         if show(.system, Keywords.reset) {
-            Button("Design & Layout zurücksetzen", role: .destructive) {
+            Button(tr(.resetDesign), role: .destructive) {
                 isConfirmingReset = true
             }
             .confirmationDialog(
-                "Design & Layout zurücksetzen?",
+                tr(.resetDesignQuestion),
                 isPresented: $isConfirmingReset,
                 titleVisibility: .visible
             ) {
-                Button("Zurücksetzen", role: .destructive) {
+                Button(tr(.reset), role: .destructive) {
                     manager.resetDashboardConfig()
                 }
-                Button("Abbrechen", role: .cancel) {}
+                Button(tr(.cancel), role: .cancel) {}
             }
-            Text("Einheiten, gespeicherte Farben, Fahrzeug-Profile und Warnschwellen bleiben erhalten.")
+            Text(tr(.resetKeeps))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -1007,120 +1052,8 @@ struct SettingsView: View {
                 }
             }
         } else {
-            LabeledContent(title, value: "Aus")
+            LabeledContent(title, value: tr(.off))
         }
-    }
-}
-
-// MARK: - Farbsystem
-
-/// Drei feste Presets, bis zu fünf eigene Speicherplätze und ein freier Farbwähler.
-private struct AccentColorEditor: View {
-    @Environment(TelemetryManager.self) private var manager
-
-    var body: some View {
-        let config = manager.config
-        let activeHex = config.accentTheme.hex(custom: config.customAccentHex)
-
-        VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(AccentTheme.presets) { theme in
-                        Button {
-                            manager.config.accentTheme = theme
-                        } label: {
-                            dot(
-                                theme.color(customHex: config.customAccentHex),
-                                isSelected: config.accentTheme == theme
-                            )
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel(theme.title)
-                    }
-
-                    Divider()
-                        .frame(height: 28)
-
-                    ForEach(Array(config.savedCustomColors.enumerated()), id: \.element) { index, hex in
-                        savedDot(index: index, hex: hex)
-                    }
-                    if config.savedCustomColors.count < DashboardConfig.savedColorLimit {
-                        Button {
-                            manager.config.saveCustomColor()
-                        } label: {
-                            Image(systemName: "plus.circle")
-                                .font(.system(size: 30))
-                                .frame(width: 38, height: 38)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(!(config.accentTheme == .custom && config.canSaveCustomColor))
-                        .accessibilityLabel("Aktuelle Farbe speichern")
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-
-            if config.savedCustomColors.count >= DashboardConfig.savedColorLimit {
-                Text("5/5 belegt — per langem Drücken ersetzen")
-                    .dashFont(12)
-                    .foregroundStyle(Theme.Colors.textSecondary)
-            }
-
-            ColorPicker("Aktuelle Farbe anpassen", selection: pickerColor, supportsOpacity: false)
-
-            Text(activeHex)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(Theme.Colors.textSecondary)
-        }
-    }
-
-    /// Jede Änderung schaltet auf die eigene Farbe, gespeicherte Plätze bleiben unberührt.
-    private var pickerColor: Binding<Color> {
-        Binding(
-            get: {
-                let hex = manager.config.accentTheme.hex(custom: manager.config.customAccentHex)
-                return (HexColor(hex) ?? HexColor.fallback).color
-            },
-            set: { color in
-                guard let picked = HexColor(color: color),
-                      picked.hex != manager.config.accentTheme.hex(custom: manager.config.customAccentHex)
-                else { return }
-                manager.config.selectCustomColor(picked.hex)
-            }
-        )
-    }
-
-    /// Tippen wählt, langes Drücken öffnet das Menü.
-    private func savedDot(index: Int, hex: String) -> some View {
-        let config = manager.config
-        let isSelected = config.accentTheme == .custom && config.customAccentHex == hex
-
-        return Menu {
-            Button("Mit aktueller Farbe überschreiben", systemImage: "square.and.arrow.down") {
-                manager.config.overwriteSavedColor(at: index)
-            }
-            Button("Löschen", systemImage: "trash", role: .destructive) {
-                manager.config.deleteSavedColor(at: index)
-            }
-        } label: {
-            dot((HexColor(hex) ?? HexColor.fallback).color, isSelected: isSelected)
-        } primaryAction: {
-            manager.config.selectCustomColor(hex)
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel("Gespeicherte Farbe \(hex)")
-    }
-
-    private func dot(_ color: Color, isSelected: Bool) -> some View {
-        Circle()
-            .fill(color)
-            .frame(width: 30, height: 30)
-            .padding(4)
-            .overlay {
-                if isSelected {
-                    Circle().strokeBorder(Theme.Colors.textPrimary, lineWidth: 2)
-                }
-            }
     }
 }
 
@@ -1160,10 +1093,10 @@ private struct DesignPreview: View {
             }
             .frame(height: 165)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Vorschau")
+            .accessibilityLabel(tr(.preview))
 
             if isTooDark {
-                Text("Diese Farbe ist für Schwarz sehr dunkel und wird deshalb etwas heller angezeigt.")
+                Text(tr(.tooDark))
                     .dashFont(12)
                     .foregroundStyle(Theme.Colors.statusCaution)
             }

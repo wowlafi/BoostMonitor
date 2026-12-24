@@ -14,12 +14,15 @@ struct OBD2Device: Hashable, Identifiable, Sendable {
 
 /// Ergebnis der Sensorerkennung für eine Zeile der Übersicht.
 struct OBD2SensorStatus: Hashable, Identifiable, Sendable {
-    let title: String
-    /// Abfrage, zum Beispiel "010B".
+    /// Übersetzt wird erst beim Anzeigen, damit ein Sprachwechsel sofort wirkt.
+    let name: L10n
+    /// Abfrage, zum Beispiel "010B". Leer, wenn es nur per Sonder-PID ginge.
     let request: String
     let isSupported: Bool
 
-    var id: String { title }
+    var title: String { name.text }
+    var requestText: String { request.isEmpty ? tr(.customPIDOnly) : request }
+    var id: String { name.de }
 }
 
 enum OBD2Phase: Hashable, Sendable {
@@ -32,12 +35,12 @@ enum OBD2Phase: Hashable, Sendable {
 
     var title: String {
         switch self {
-        case .idle: return "Nicht verbunden"
-        case .connecting: return "Verbinde mit Adapter …"
-        case .preparingAdapter: return "Adapter wird eingerichtet …"
-        case .detectingVehicle: return "Fahrzeug wird erkannt …"
-        case .waitingForVehicle: return "Warte auf Zündung"
-        case .live: return "Verbunden"
+        case .idle: return tr(.notConnected)
+        case .connecting: return tr(.phaseConnecting)
+        case .preparingAdapter: return tr(.phasePreparing)
+        case .detectingVehicle: return tr(.phaseDetecting)
+        case .waitingForVehicle: return tr(.phaseWaiting)
+        case .live: return tr(.connected)
         }
     }
 }
@@ -46,7 +49,7 @@ struct OBD2AdapterState: Hashable, Sendable {
     var phase: OBD2Phase = .idle
     var isScanning = false
     /// Grund, warum Bluetooth gerade nicht nutzbar ist.
-    var bluetoothProblem: String?
+    var bluetoothProblem: L10n?
     var devices: [OBD2Device] = []
     /// Adapter, zu dem eine Verbindung besteht oder aufgebaut wird.
     var activeDeviceID: UUID?
@@ -724,7 +727,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     }
 
     /// Beendet die Sitzung mit einer Fehlermeldung, ohne neue Verbindungsversuche.
-    private func failSession(_ reason: String) {
+    private func failSession(_ reason: L10n) {
         guard let session else { return }
         session.continuation.yield(.disconnected(reason: reason))
         session.continuation.finish()
@@ -845,7 +848,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private func connectToTarget() {
         guard session != nil else { return }
         guard let targetID else {
-            failSession("Es ist noch kein Adapter ausgewählt.")
+            failSession(.noAdapterSelected)
             return
         }
         updateState { $0.activeDeviceID = targetID }
@@ -926,7 +929,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 setupTimer?.cancel()
                 setupTimer = schedule(after: 3) { self.restartLink() }
             } else {
-                failSession("„\(deviceName(peripheral))“ antwortet nicht wie ein ELM327-Adapter.")
+                failSession(.notELM327(deviceName(peripheral)))
             }
             return
         }
@@ -1030,7 +1033,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             responseTimes.removeAll { now - $0.uptime > Self.statisticsWindow }
             record(Self.traceText(raw), isSent: false)
         case .timeout:
-            record("(Zeitüberschreitung)", isSent: false)
+            record(tr(.timeout), isSent: false)
         }
         command.completion(reply)
         sendNextCommand()
@@ -1303,7 +1306,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         func status(_ metric: TelemetryMetric) -> OBD2SensorStatus {
             if metric == .gear {
                 return OBD2SensorStatus(
-                    title: "Gang (berechnet)",
+                    name: .gearCalculated,
                     request: "010C ÷ 010D",
                     isSupported: isSupported(.engineRPM) && isSupported(.vehicleSpeed)
                 )
@@ -1311,23 +1314,23 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             if let definition = customPID(for: metric),
                metric != .boost || configuration.preferCustomBoostPID || !isSupported(.manifoldPressure) {
                 return OBD2SensorStatus(
-                    title: metric.title,
+                    name: .metricTitle(metric),
                     request: definition.normalizedCommand,
                     // Noch nicht abgefragte Sonder-PIDs gelten erst nach einer Antwort als vorhanden.
                     isSupported: values[PollItem.custom(definition).key] != nil
                 )
             }
             if metric == .voltage, hasAdapterVoltage {
-                return OBD2SensorStatus(title: metric.title, request: "ATRV", isSupported: true)
+                return OBD2SensorStatus(name: .metricTitle(metric), request: "ATRV", isSupported: true)
             }
             guard let pid = standardPID(for: metric) else {
-                return OBD2SensorStatus(title: metric.title, request: "nur Sonder-PID", isSupported: false)
+                return OBD2SensorStatus(name: .metricTitle(metric), request: "", isSupported: false)
             }
-            return OBD2SensorStatus(title: metric.title, request: pid.request, isSupported: isSupported(pid))
+            return OBD2SensorStatus(name: .metricTitle(metric), request: pid.request, isSupported: isSupported(pid))
         }
 
         let ambient = OBD2SensorStatus(
-            title: "Umgebungsdruck",
+            name: .ambientPressure,
             request: StandardPID.ambientPressure.request,
             isSupported: isSupported(.ambientPressure)
         )
@@ -1741,15 +1744,15 @@ extension OBD2BLEDataSource: CBCentralManagerDelegate {
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        let problem: String?
+        let problem: L10n?
         switch central.state {
         case .poweredOn: problem = nil
-        case .poweredOff: problem = "Bluetooth ist ausgeschaltet."
+        case .poweredOff: problem = .bluetoothOff
         case .unauthorized:
-            problem = "Bluetooth ist für PurrSpec nicht erlaubt. Aktiviere es in den iOS-Einstellungen unter PurrSpec."
-        case .unsupported: problem = "Dieses Gerät unterstützt kein Bluetooth LE."
-        case .resetting, .unknown: problem = "Bluetooth startet neu …"
-        @unknown default: problem = "Bluetooth ist nicht verfügbar."
+            problem = .bluetoothDenied
+        case .unsupported: problem = .bluetoothUnsupported
+        case .resetting, .unknown: problem = .bluetoothResetting
+        @unknown default: problem = .bluetoothUnavailable
         }
         updateState { $0.bluetoothProblem = problem }
 
@@ -1798,7 +1801,7 @@ extension OBD2BLEDataSource: CBCentralManagerDelegate {
             } else {
                 state.devices.append(OBD2Device(
                     id: peripheral.identifier,
-                    name: name ?? "Unbenannter Adapter",
+                    name: name ?? tr(.unnamedAdapter),
                     signalStrength: signal,
                     isCompatible: isCompatible
                 ))

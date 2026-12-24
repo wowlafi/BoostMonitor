@@ -5,30 +5,39 @@ import SwiftUI
 /// Sammelstelle für Diagnose, Aufzeichnungen, Timer und Adapter-Diagnose.
 struct ToolsView: View {
     @Environment(TelemetryManager.self) private var manager
+    @State private var isExpertOpen = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Fahrzeug") {
-                    link("Diagnose & Fehlerspeicher", "Steuergeräte, Readiness, Fehlercodes", "stethoscope") {
+                Section(tr(.vehicle)) {
+                    link(tr(.toolDiagnostics), tr(.toolDiagnosticsSubtitle), "stethoscope") {
                         DiagnosticsView()
                     }
-                    link("Beschleunigungs-Timer", "0–100 und 100–200 km/h", "stopwatch") {
+                    link(tr(.toolTimer), tr(.toolTimerSubtitle), "stopwatch") {
                         AccelerationTimerView()
                     }
                 }
                 .listRowBackground(Theme.Colors.card)
 
-                Section("Daten") {
+                Section(tr(.data)) {
                     link(
-                        "Aufzeichnung & Logs",
-                        manager.logger.isRecording ? "Aufnahme läuft" : "CSV aufnehmen, ansehen und teilen",
+                        tr(.toolRecording),
+                        manager.logger.isRecording ? tr(.recordingActive) : tr(.toolRecordingSubtitle),
                         "record.circle"
                     ) {
                         RecordingView()
                     }
-                    link("Adapter-Diagnose", "Abfragerate, Protokoll, Rohdaten (nur im Speicher)", "antenna.radiowaves.left.and.right") {
-                        AdapterToolView()
+                }
+                .listRowBackground(Theme.Colors.card)
+
+                Section {
+                    DisclosureGroup(isExpanded: $isExpertOpen.animation(.easeInOut(duration: 0.25))) {
+                        link(tr(.adapterDiagnostics), tr(.adapterDiagnosticsSubtitle), "antenna.radiowaves.left.and.right") {
+                            AdapterToolView()
+                        }
+                    } label: {
+                        Label(tr(.expert), systemImage: "wrench.adjustable")
                     }
                 }
                 .listRowBackground(Theme.Colors.card)
@@ -75,7 +84,7 @@ private struct AdapterToolView: View {
                 if manager.dataSourceMode == .obd2 {
                     AdapterDiagnosticsPanel()
                 } else {
-                    Text("Nur mit dem OBD2-Adapter als Quelle.")
+                    Text(tr(.onlyWithAdapter))
                         .foregroundStyle(Theme.Colors.textSecondary)
                 }
             }
@@ -84,7 +93,7 @@ private struct AdapterToolView: View {
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
-        .navigationTitle("Adapter-Diagnose")
+        .navigationTitle(tr(.adapterDiagnostics))
         .navigationBarTitleDisplayMode(.inline)
     }
 }

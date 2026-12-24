@@ -37,6 +37,7 @@ targets:
       path: Generated/BoostMonitor-Info.plist
       properties:
         CFBundleDisplayName: PurrSpec
+        CFBundleLocalizations: [de, en]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Schwarzer Startbildschirm, Farbe liegt in Assets.xcassets.
@@ -68,6 +69,7 @@ targets:
       path: Generated/BoostMonitorWidget-Info.plist
       properties:
         CFBundleDisplayName: BoostMonitorWidget
+        CFBundleLocalizations: [de, en]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:

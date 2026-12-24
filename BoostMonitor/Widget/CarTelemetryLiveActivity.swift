@@ -115,7 +115,7 @@ private enum TileStatus {
         switch self {
         case .stale: return "clock.badge.exclamationmark"
         case .disconnected: return "wifi.slash"
-        case .critical: return "exclamationmark.octagon.fill"
+        case .critical: return "exclamationmark.triangle.fill"
         case .caution: return "exclamationmark.triangle.fill"
         case .warmUp: return "thermometer.low"
         case .normal: return "checkmark.circle.fill"
@@ -131,6 +131,9 @@ private enum TileStatus {
 private struct TelemetryDisplay {
     let state: CarTelemetryAttributes.ContentState
     let isStale: Bool
+
+    /// Die Sprache reist im Zustand mit, damit keine App Group nötig ist.
+    var language: AppLanguage { state.language }
 
     /// Veraltete Daten dürfen nicht als aktueller Zustand erscheinen.
     var hasLiveData: Bool {
@@ -154,10 +157,10 @@ private struct TelemetryDisplay {
 
     var statusText: String {
         switch status {
-        case .stale: return "Daten veraltet"
-        case .disconnected: return "Nicht verbunden"
+        case .stale: return L10n.staleData.text(language)
+        case .disconnected: return L10n.notConnected.text(language)
         case .critical, .caution: return state.warningMessage
-        case .warmUp: return state.isSimulated ? "Warmfahren · SIM" : "Warmfahren"
+        case .warmUp: return L10n.warmingUp.text(language) + (state.isSimulated ? " · SIM" : "")
         case .normal: return state.isSimulated ? "Normal · SIM" : "Normal"
         }
     }
@@ -173,7 +176,7 @@ private struct TelemetryDisplay {
     func valueText(_ metric: TelemetryMetric) -> String {
         guard hasLiveData else { return "––" }
         guard let value = state.value(for: metric) else { return metric == .gear ? "—" : "n/a" }
-        return state.displaySettings.formattedValue(value, for: metric)
+        return state.displaySettings.formattedValue(value, for: metric, language: language)
     }
 
     /// Kurzform für die Dynamic Island, Temperaturen mit Gradzeichen.
@@ -188,7 +191,17 @@ private struct TelemetryDisplay {
 
     /// `true`, wenn die aktuelle Warnmeldung genau diese Messgröße betrifft.
     func isWarned(_ metric: TelemetryMetric) -> Bool {
-        status.needsAttention && state.warningMessage.hasPrefix(metric.title)
+        status.needsAttention && state.warningMessage.hasPrefix(metric.title(in: language))
+    }
+
+    /// Die Zelle eines kritischen Werts ist rot gefüllt, darauf ist alles weiß.
+    func isOnAlarmFill(_ metric: TelemetryMetric) -> Bool {
+        status == .critical && isWarned(metric)
+    }
+
+    func cellFill(_ metric: TelemetryMetric) -> Color {
+        guard isWarned(metric) else { return Theme.Colors.card }
+        return status.color.opacity(status == .critical ? 0.6 : 0.28)
     }
 
     func valueColor(_ metric: TelemetryMetric) -> Color {
@@ -249,11 +262,14 @@ private struct CarPlayTileView: View {
             .padding(Theme.Spacing.tilePadding)
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
+        .background(display.status == .critical ? Theme.Colors.alarmBackground : Color.clear)
         .overlay {
             if display.status.needsAttention {
-                RoundedRectangle(cornerRadius: Theme.Border.tileCornerRadius, style: .continuous)
-                    .strokeBorder(display.status.color, lineWidth: Theme.Border.warningBorderWidth)
-                    .padding(1)
+                WarningFrame(
+                    shape: RoundedRectangle(cornerRadius: Theme.Border.tileCornerRadius, style: .continuous),
+                    status: display.status
+                )
+                .padding(1)
             }
         }
     }
@@ -351,8 +367,7 @@ private struct LockScreenView: View {
         .padding(Theme.Spacing.large)
         .overlay {
             if display.status.needsAttention {
-                ContainerRelativeShape()
-                    .strokeBorder(display.status.color, lineWidth: Theme.Border.warningBorderWidth)
+                WarningFrame(shape: ContainerRelativeShape(), status: display.status)
             }
         }
     }
@@ -365,20 +380,43 @@ private struct LockScreenView: View {
 
 // MARK: - Bausteine
 
+/// Warnrahmen. Kritisch ist er doppelt (weiß außen, Signalrot innen) und damit auch
+/// bei rotem Design eindeutig.
+private struct WarningFrame<Outline: InsettableShape>: View {
+    let shape: Outline
+    let status: TileStatus
+
+    var body: some View {
+        if status == .critical {
+            ZStack {
+                shape.strokeBorder(Theme.Colors.statusCritical, lineWidth: 6)
+                shape.strokeBorder(Color.white, lineWidth: 2.5)
+            }
+        } else {
+            shape.strokeBorder(status.color, lineWidth: Theme.Border.warningBorderWidth)
+        }
+    }
+}
+
 /// Zustandszeile mit Symbol und Text in der Ampelfarbe.
 private struct StatusLine: View {
     let display: TelemetryDisplay
     let size: CGFloat
 
     var body: some View {
+        let isCritical = display.status == .critical
+
         HStack(spacing: Theme.Spacing.small) {
             Image(systemName: display.status.symbolName)
+                .foregroundStyle(isCritical ? Theme.Colors.statusCaution : display.status.color)
             Text(display.statusText)
+                .foregroundStyle(isCritical ? Color.white : display.status.color)
         }
         .font(display.font(size))
-        .foregroundStyle(display.status.color)
         .lineLimit(1)
         .minimumScaleFactor(0.6)
+        .padding(.horizontal, isCritical ? Theme.Spacing.medium : 0)
+        .background(isCritical ? Theme.Colors.alarmBackground : Color.clear, in: Capsule())
     }
 }
 
@@ -391,10 +429,10 @@ private struct TileCell: View {
     var body: some View {
         HStack(spacing: Theme.Spacing.extraSmall) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(metric.shortLabel)
-                    .foregroundStyle(display.state.accentColor)
+                Text(metric.shortLabel(in: display.language))
+                    .foregroundStyle(display.isOnAlarmFill(metric) ? Color.white : display.state.accentColor)
                 Text(display.unitText(metric))
-                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .foregroundStyle(display.isOnAlarmFill(metric) ? Color.white : Theme.Colors.textSecondary)
             }
             .font(display.font(Theme.FontSize.tileLabel))
             .lineLimit(1)
@@ -405,18 +443,14 @@ private struct TileCell: View {
             Text(display.valueText(metric))
                 .font(display.font(valueSize, .value))
                 .monospacedDigit()
-                .foregroundStyle(display.valueColor(metric))
+                .foregroundStyle(display.isOnAlarmFill(metric) ? Color.white : display.valueColor(metric))
                 .lineLimit(1)
                 .minimumScaleFactor(0.5)
                 .layoutPriority(1)
         }
         .padding(.horizontal, Theme.Spacing.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(fillColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private var fillColor: Color {
-        display.isWarned(metric) ? display.status.color.opacity(0.28) : Theme.Colors.card
+        .background(display.cellFill(metric), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -428,22 +462,19 @@ private struct HeroCell: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("\(metric.shortLabel) \(display.unitText(metric))")
+            Text("\(metric.shortLabel(in: display.language)) \(display.unitText(metric))")
                 .font(display.font(Theme.FontSize.tileLabel + 1))
-                .foregroundStyle(display.state.accentColor)
+                .foregroundStyle(display.isOnAlarmFill(metric) ? Color.white : display.state.accentColor)
             Text(display.valueText(metric))
                 .font(display.font(valueSize, .value))
                 .monospacedDigit()
-                .foregroundStyle(display.valueColor(metric))
+                .foregroundStyle(display.isOnAlarmFill(metric) ? Color.white : display.valueColor(metric))
         }
         .lineLimit(1)
         .minimumScaleFactor(0.4)
         .padding(.horizontal, Theme.Spacing.extraSmall)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            display.isWarned(metric) ? display.status.color.opacity(0.28) : Theme.Colors.card,
-            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-        )
+        .background(display.cellFill(metric), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -456,7 +487,7 @@ private struct MetricColumn: View {
 
     var body: some View {
         VStack(alignment: alignment, spacing: 0) {
-            Text("\(metric.title) \(display.unitText(metric))")
+            Text("\(metric.title(in: display.language)) \(display.unitText(metric))")
                 .font(display.font(Theme.FontSize.label))
                 .foregroundStyle(Theme.Colors.textSecondary)
             Text(display.valueText(metric))
@@ -476,7 +507,7 @@ private struct InlineMetric: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.small) {
-            Text(metric.title)
+            Text(metric.title(in: display.language))
                 .font(display.font(Theme.FontSize.label))
                 .foregroundStyle(Theme.Colors.textSecondary)
             Text("\(display.valueText(metric)) \(display.unitText(metric))")

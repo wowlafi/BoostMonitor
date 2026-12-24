@@ -31,7 +31,7 @@ enum DataSourceMode: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .simulation: return "Simulation"
-        case .obd2: return "OBD2-Adapter"
+        case .obd2: return tr(.obd2Adapter)
         }
     }
 }
@@ -64,7 +64,7 @@ enum AmbientPressureFallback: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         let pressure = "\(TelemetryMetric.format(bar, digits: 3)) bar"
         switch self {
-        case .seaLevel: return "\(pressure) (Meereshöhe)"
+        case .seaLevel: return "\(pressure) (\(tr(.seaLevel)))"
         case .meters300: return "\(pressure) (300 m)"
         case .meters500: return "\(pressure) (500 m)"
         case .meters800: return "\(pressure) (800 m)"
@@ -183,7 +183,7 @@ struct WarningRule: Sendable {
     }
 
     let metric: TelemetryMetric
-    let message: String
+    let message: L10n
     let direction: Direction
     /// `nil` = diese Stufe ist im Profil ausgeschaltet.
     let caution: Double?
@@ -223,7 +223,7 @@ struct WarningEvaluator: Sendable {
         return [
             WarningRule(
                 metric: .oilPressure,
-                message: "Öldruck zu niedrig",
+                message: .warnOilPressure,
                 direction: .below,
                 caution: oilPressureLow.map { $0 + WarningLimits.oilPressureMargin },
                 critical: oilPressureLow,
@@ -236,7 +236,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .coolantTemp,
-                message: "Wassertemperatur zu hoch",
+                message: .warnCoolant,
                 direction: .above,
                 caution: limits.coolantTempCautionC,
                 critical: limits.coolantTempCriticalC,
@@ -245,7 +245,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .oilTemp,
-                message: "Öltemperatur zu hoch",
+                message: .warnOilTemp,
                 direction: .above,
                 caution: limits.oilTempCautionC,
                 critical: limits.oilTempCriticalC,
@@ -254,7 +254,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .transmissionTemp,
-                message: "Getriebetemperatur zu hoch",
+                message: .warnTransmission,
                 direction: .above,
                 caution: limits.transmissionTempCautionC,
                 critical: limits.transmissionTempCriticalC,
@@ -263,7 +263,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .boost,
-                message: "Ladedruck zu hoch",
+                message: .warnBoost,
                 direction: .above,
                 caution: limits.boostWarningBar,
                 critical: limits.boostWarningBar.map { $0 + WarningLimits.boostCriticalOffset },
@@ -272,7 +272,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .rpm,
-                message: "Drehzahl zu hoch",
+                message: .warnRPM,
                 direction: .above,
                 caution: limits.rpmWarningRpm,
                 critical: limits.rpmWarningRpm.map { $0 + WarningLimits.rpmCriticalOffset },
@@ -281,7 +281,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .intakeTemp,
-                message: "Ansaugluft zu heiß",
+                message: .warnIntake,
                 direction: .above,
                 caution: limits.intakeTempCautionC,
                 critical: limits.intakeTempCriticalC,
@@ -290,7 +290,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .voltage,
-                message: "Batteriespannung zu niedrig",
+                message: .warnVoltageLow,
                 direction: .below,
                 caution: voltageLow,
                 critical: voltageLow.map { $0 - WarningLimits.voltageLowCriticalOffset },
@@ -303,7 +303,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .voltage,
-                message: "Batteriespannung zu niedrig",
+                message: .warnVoltageLow,
                 direction: .below,
                 caution: voltageIdle,
                 critical: voltageIdle.map { $0 - WarningLimits.voltageLowCriticalOffset },
@@ -317,7 +317,7 @@ struct WarningEvaluator: Sendable {
             ),
             WarningRule(
                 metric: .voltage,
-                message: "Batteriespannung zu hoch",
+                message: .warnVoltageHigh,
                 direction: .above,
                 caution: limits.voltageHighV,
                 critical: limits.voltageHighV.map { $0 + WarningLimits.voltageHighCriticalOffset },
@@ -348,7 +348,7 @@ struct WarningEvaluator: Sendable {
                 critical.append(rule.metric)
             }
             if level > worst.level {
-                worst = TelemetryWarning(level: level, message: rule.message)
+                worst = TelemetryWarning(level: level, message: rule.message.text)
             }
         }
         criticalMetrics = critical
@@ -370,7 +370,8 @@ final class TelemetryManager {
     private(set) var criticalMetrics: [TelemetryMetric] = []
     private(set) var isRunning = false
     private(set) var isLiveActivityActive = false
-    private(set) var errorMessage: String?
+    private var errorNotice: L10n?
+    var errorMessage: String? { errorNotice?.text }
     /// Verlauf der letzten 5 Minuten für die Diagramme.
     private(set) var history = TelemetryHistory()
     /// Bluetooth-Suche, Verbindung und erkannte Sensoren des OBD2-Adapters.
@@ -406,15 +407,20 @@ final class TelemetryManager {
     let alerts = AlertFeedbackManager()
 
     /// Kurze Meldung nach einem automatischen Profilwechsel.
-    private(set) var profileNotice: String?
+    private var notice: L10n?
+    var profileNotice: String? { notice?.text }
 
     var profile: VehicleProfile { profileStore.activeProfile }
 
     /// App-weites Design und Layout.
     private var globalConfig: DashboardConfig
 
+    /// Die app-weiten Einstellungen ohne die Überschreibungen des aktiven Fahrzeugs.
+    var sharedConfig: DashboardConfig { globalConfig }
+
     /// Design und Layout, wie sie gerade gelten. Bei Fahrzeugen mit eigenem Layout
-    /// ersetzt dieses die Werte-Auswahl und wird dort gespeichert.
+    /// oder eigener Akzentfarbe ersetzen diese die globalen Werte und werden beim
+    /// Fahrzeug gespeichert.
     var config: DashboardConfig {
         get {
             var result = globalConfig
@@ -422,30 +428,50 @@ final class TelemetryManager {
             if active.usesOwnLayout, let layout = active.layout {
                 result.metricLayout = layout
             }
+            if let accent = active.accentOverride {
+                result.accentTheme = accent.theme
+                result.customAccentHex = accent.customHex
+            }
             return result
         }
         set {
             let oldValue = config
             guard newValue != oldValue else { return }
             var active = profile
+            var updatedGlobal = newValue
+            var profileChanged = false
             if active.usesOwnLayout {
-                var updatedGlobal = newValue
                 updatedGlobal.metricLayout = globalConfig.metricLayout
-                globalConfig = updatedGlobal
                 if newValue.metricLayout != oldValue.metricLayout || active.layout == nil {
                     active.layout = newValue.metricLayout
-                    profileStore.update(active)
+                    profileChanged = true
                 }
-            } else {
-                globalConfig = newValue
             }
+            // Eine Farbwahl bei aktiver Fahrzeug-Farbe ändert nur dieses Fahrzeug.
+            if active.accentOverride != nil {
+                updatedGlobal.accentTheme = globalConfig.accentTheme
+                updatedGlobal.customAccentHex = globalConfig.customAccentHex
+                if newValue.accentTheme != oldValue.accentTheme
+                    || newValue.customAccentHex != oldValue.customAccentHex {
+                    active.accentThemeOverride = newValue.accentTheme
+                    active.customAccentHexOverride = newValue.customAccentHex
+                    profileChanged = true
+                }
+            }
+            globalConfig = updatedGlobal
             saveDashboardConfig()
+            if profileChanged {
+                profileStore.update(active)
+            }
             configurationDidChange(from: oldValue)
         }
     }
 
     private func configurationDidChange(from oldValue: DashboardConfig) {
         let current = config
+        if current.appLanguage != oldValue.appLanguage {
+            languageDidChange()
+        }
         updatePolling()
         // Nur Änderungen, die in der Live Activity sichtbar sind, lösen ein Update aus.
         if current.customAccentHex != oldValue.customAccentHex {
@@ -458,6 +484,15 @@ final class TelemetryManager {
             || current.carPlayMetrics != oldValue.carPlayMetrics {
             updateLiveActivity(force: true)
         }
+    }
+
+    /// Übersetzt die laufende Warnung neu und aktualisiert die Kachel sofort.
+    private func languageDidChange() {
+        LanguageCenter.shared.language = globalConfig.appLanguage
+        if warning.level != .normal, let current {
+            warning = warningEvaluator.evaluate(current)
+        }
+        updateLiveActivity(force: true)
     }
 
     /// Simulation oder echter OBD2-Adapter.
@@ -473,7 +508,7 @@ final class TelemetryManager {
             clearMeasurements()
             adapterState.clearDetection()
             adapterState.vin = nil
-            errorMessage = nil
+            errorNotice = nil
             if dataSourceMode == .obd2, RememberedAdapter.load() != nil {
                 connectAdapter()
             }
@@ -505,6 +540,8 @@ final class TelemetryManager {
 
     init() {
         let storedConfig = TelemetryManager.loadDashboardConfig()
+        // Vor dem ersten Text, auch für die Vorlage des ersten Profils.
+        LanguageCenter.shared.language = storedConfig.appLanguage
         globalConfig = storedConfig
         profileStore = VehicleProfileStore {
             TelemetryManager.migratedProfile(config: storedConfig)
@@ -597,7 +634,9 @@ final class TelemetryManager {
         let oldValue = config
         // Selbst gespeicherte Farben bleiben beim Zurücksetzen erhalten.
         let savedColors = globalConfig.savedCustomColors
+        let language = globalConfig.appLanguage
         globalConfig = DashboardConfig()
+        globalConfig.appLanguage = language
         globalConfig.restoreSavedColors(savedColors)
         saveDashboardConfig()
         var active = profile
@@ -633,7 +672,16 @@ final class TelemetryManager {
     }
 
     func activateProfile(_ id: UUID) {
+        guard id != profileStore.activeID else { return }
         profileStore.activate(id)
+        Haptics.play(.selection)
+    }
+
+    /// Legt die gerade aktive Farbe in den nächsten freien Farbplatz.
+    func saveColorSlot(_ hex: String) {
+        var updated = config
+        updated.saveColor(hex)
+        config = updated
     }
 
     /// Übernimmt Änderungen am aktiven Profil. `switched` beim Wechsel des Fahrzeugs.
@@ -715,8 +763,10 @@ final class TelemetryManager {
     func toggleRecording() {
         if logger.isRecording {
             logger.stop()
+            Haptics.play(.stop)
         } else {
             logger.start()
+            if logger.isRecording { Haptics.play(.start) }
         }
         updatePolling()
     }
@@ -775,7 +825,11 @@ final class TelemetryManager {
 
     func clearTroubleCodes() async -> Result<DiagnosticOutcome, DiagnosticsError> {
         guard canClearTroubleCodes else { return .failure(.notReady) }
-        return await obd2Source.clearTroubleCodes()
+        let result = await obd2Source.clearTroubleCodes()
+        if case .success(let outcome) = result, case .cleared? = outcome.clearResult {
+            Haptics.play(.success)
+        }
+        return result
     }
 
     func setDiagnosticsScreen(visible: Bool) {
@@ -825,16 +879,16 @@ final class TelemetryManager {
             return
         }
         profileStore.activate(match.id)
-        showNotice("Fahrzeug erkannt: \(match.name)")
+        showNotice(.vehicleDetected(match.name))
     }
 
-    private func showNotice(_ text: String) {
-        profileNotice = text
+    private func showNotice(_ text: L10n) {
+        notice = text
         noticeTask?.cancel()
         noticeTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
-            self?.profileNotice = nil
+            self?.notice = nil
         }
     }
 
@@ -875,7 +929,7 @@ final class TelemetryManager {
     /// Verbindungszustand für die Kopfzeile, beim Adapter mit dem aktuellen Schritt.
     var connectionTitle: String {
         guard dataSourceMode == .obd2, isRunning, !connection.isConnected else { return connection.title }
-        return adapterState.bluetoothProblem == nil ? adapterState.phase.title : "Bluetooth nicht bereit"
+        return adapterState.bluetoothProblem == nil ? adapterState.phase.title : tr(.bluetoothNotReady)
     }
 
     func toggleAdapterScan() {
@@ -889,7 +943,7 @@ final class TelemetryManager {
     /// Verbindet mit dem gewählten oder, ohne Angabe, mit dem gemerkten Adapter.
     func connectAdapter(_ deviceID: UUID? = nil) {
         guard let id = deviceID ?? RememberedAdapter.load()?.id else {
-            errorMessage = "Wähle zuerst deinen Adapter aus: im Cockpit über „Adapter verbinden“ oder im Tab Setup unter „Verbindung & Adapter“."
+            errorNotice = .chooseAdapterFirst
             return
         }
         // Nur beim ersten Mal einschalten, danach entscheidet der Schalter in den Einstellungen.
@@ -951,7 +1005,7 @@ final class TelemetryManager {
         current = nil
         warning = .none
         criticalMetrics = []
-        errorMessage = nil
+        errorNotice = nil
         connection = TelemetryConnection(isConnected: false, isSimulated: source.isSimulated)
         isRunning = true
 
@@ -998,7 +1052,7 @@ final class TelemetryManager {
     }
 
     func clearError() {
-        errorMessage = nil
+        errorNotice = nil
     }
 
     private func handle(_ event: TelemetryEvent) {
@@ -1021,7 +1075,7 @@ final class TelemetryManager {
             alerts.stop()
             endRecording()
             if let reason {
-                errorMessage = reason
+                errorNotice = reason
             }
             updateLiveActivity(force: true)
         }
@@ -1039,7 +1093,12 @@ final class TelemetryManager {
         }
         // Ungeglättete Werte, sonst würde die Zeit verfälscht.
         if accelerationTimer.isActive, let sample = raw.speedSample {
+            let previousPhase = accelerationTimer.phase
             accelerationTimer.feed(sample, date: raw.timestamp)
+            if accelerationTimer.phase != previousPhase {
+                if accelerationTimer.phase == .running { Haptics.play(.start) }
+                if accelerationTimer.phase == .finished { Haptics.play(.success) }
+            }
             if !accelerationTimer.isActive {
                 updatePolling()
             }
@@ -1078,23 +1137,23 @@ final class TelemetryManager {
 
     func startLiveActivity() {
         guard activity == nil else { return }
-        errorMessage = nil
+        errorNotice = nil
 
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            errorMessage = "Live-Aktivitäten sind deaktiviert. Aktiviere sie in den iOS-Einstellungen unter PurrSpec."
+            errorNotice = .liveActivitiesDisabled
             return
         }
 
         do {
             let newActivity = try Activity.request(
-                attributes: CarTelemetryAttributes(vehicleName: "Mein Fahrzeug"),
+                attributes: CarTelemetryAttributes(vehicleName: tr(.myVehicle)),
                 content: makeActivityContent(),
                 pushType: nil
             )
             attach(newActivity)
             lastActivityUpdate = .now
         } catch {
-            errorMessage = "Live Activity konnte nicht gestartet werden: \(error.localizedDescription)"
+            errorNotice = .liveActivityFailed(error.localizedDescription)
         }
     }
 

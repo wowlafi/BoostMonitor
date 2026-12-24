@@ -24,7 +24,7 @@ struct AccelerationTimerView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                Picker("Messung", selection: Binding(
+                Picker(tr(.measurementRun), selection: Binding(
                     get: { timer.mode },
                     set: { manager.setAccelerationMode($0) }
                 )) {
@@ -38,22 +38,22 @@ struct AccelerationTimerView: View {
                 buttons
 
                 if !manager.isRunning {
-                    Button(manager.dataSourceMode == .simulation ? "Simulation starten" : "Adapter verbinden") {
+                    Button(manager.dataSourceMode == .simulation ? tr(.startSimulation) : tr(.connectAdapter)) {
                         manager.toggleDataSource()
                     }
                     .buttonStyle(.bordered)
                 }
                 if isSpeedUnsupported {
-                    Text("Dieses Fahrzeug liefert keine Geschwindigkeit (010D).")
+                    Text(tr(.noSpeed))
                         .dashFont(13)
                         .foregroundStyle(Theme.Colors.statusCaution)
                 }
                 if manager.dataSourceMode == .simulation {
-                    Text("Simulation: Nach dem Scharfschalten fährt eine Testfahrt los.")
+                    Text(tr(.timerSimulation))
                         .dashFont(12)
                         .foregroundStyle(Theme.Colors.textSecondary)
                 }
-                Text("OBD2-Messung über 010D (ca. ±0,3–0,8 s Toleranz) · Nur für abgesperrte Strecken")
+                Text(tr(.timerDisclaimer))
                     .dashFont(12)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(Theme.Colors.textSecondary)
@@ -63,7 +63,7 @@ struct AccelerationTimerView: View {
             .padding(12)
         }
         .background(Theme.Colors.background)
-        .navigationTitle("Beschleunigung")
+        .navigationTitle(tr(.acceleration))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             isOnScreen = true
@@ -120,14 +120,14 @@ struct AccelerationTimerView: View {
 
     private var statusText: String {
         switch timer.phase {
-        case .ready: return "Bereit"
+        case .ready: return tr(.ready)
         case .armed:
             if timer.isWaitingForLaunch {
-                return timer.mode == .zeroToHundred ? "Scharf – Gas geben!" : "Scharf – Start bei 100 km/h"
+                return timer.mode == .zeroToHundred ? tr(.armedGo) : tr(.armedAt100)
             }
-            return timer.mode == .zeroToHundred ? "Scharf – erst anhalten (0 km/h)" : "Scharf – erst unter 100 km/h"
-        case .running: return "Läuft"
-        case .finished: return "Fertig"
+            return timer.mode == .zeroToHundred ? tr(.armedStop) : tr(.armedBelow100)
+        case .running: return tr(.timerRunning)
+        case .finished: return tr(.done)
         }
     }
 
@@ -160,11 +160,11 @@ struct AccelerationTimerView: View {
     private var buttons: some View {
         HStack(spacing: 10) {
             if timer.isActive {
-                actionButton("Abbrechen", "xmark", isPrimary: false) {
+                actionButton(tr(.cancel), "xmark", isPrimary: false) {
                     manager.resetAccelerationTimer()
                 }
             } else {
-                actionButton(timer.phase == .finished ? "Erneut scharf" : "Scharfschalten", "flag.checkered", isPrimary: true) {
+                actionButton(timer.phase == .finished ? tr(.armAgain) : tr(.arm), "flag.checkered", isPrimary: true) {
                     manager.armAccelerationTimer()
                 }
                 .disabled(!canArm)
@@ -202,10 +202,10 @@ struct AccelerationTimerView: View {
         if !timer.runs.isEmpty {
             VStack(spacing: 8) {
                 HStack {
-                    Text("Letzte Versuche")
+                    Text(tr(.recentRuns))
                         .dashFont(14, .value)
                     Spacer()
-                    Button("Löschen", role: .destructive) {
+                    Button(tr(.delete), role: .destructive) {
                         manager.clearAccelerationRuns()
                     }
                     .dashFont(13)
@@ -223,7 +223,7 @@ struct AccelerationTimerView: View {
                     }
                     .dashFont(14)
                 }
-                Text("Die Liste verschwindet beim Beenden der App.")
+                Text(tr(.runsVolatile))
                     .dashFont(11)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }

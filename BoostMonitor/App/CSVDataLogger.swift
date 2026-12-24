@@ -20,8 +20,8 @@ enum CSVDialect: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .german: return "Deutsches Excel ( ; und , )"
-        case .international: return "International ( , und . )"
+        case .german: return tr(.csvGerman)
+        case .international: return tr(.csvInternational)
         }
     }
 
@@ -65,7 +65,7 @@ enum CSVLogFormat {
 
     /// Lesbarer Name zu einer Spaltenüberschrift, unbekannte bleiben wie sie sind.
     static func title(forHeader header: String) -> String {
-        if header == "gear" { return "Gang" }
+        if header == "gear" { return TelemetryMetric.gear.title }
         guard let column = columns.first(where: { $0.header == header }) else { return header }
         let unit = column.metric.unit
         return unit.isEmpty || column.metric == .runTime ? column.metric.title : "\(column.metric.title) (\(unit))"
@@ -157,7 +157,8 @@ final class CSVDataLogger {
     private(set) var startDate: Date?
     private(set) var rowCount = 0
     private(set) var files: [CSVLogFile] = []
-    private(set) var errorMessage: String?
+    private var errorNotice: L10n?
+    var errorMessage: String? { errorNotice?.text }
 
     @ObservationIgnored private var handle: FileHandle?
     @ObservationIgnored private var fileURL: URL?
@@ -182,7 +183,7 @@ final class CSVDataLogger {
 
     func start() {
         guard !isRecording else { return }
-        errorMessage = nil
+        errorNotice = nil
         dialect = CSVDialect.stored
         let now = Date()
         let nameFormatter = DateFormatter()
@@ -197,7 +198,7 @@ final class CSVDataLogger {
             try newHandle.seekToEnd()
             handle = newHandle
         } catch {
-            errorMessage = "Aufzeichnung konnte nicht gestartet werden: \(error.localizedDescription)"
+            errorNotice = .recordingStartFailed(error.localizedDescription)
             return
         }
         fileURL = url
@@ -232,7 +233,7 @@ final class CSVDataLogger {
             buffer = ""
         } catch {
             buffer = ""
-            errorMessage = "Schreiben fehlgeschlagen: \(error.localizedDescription)"
+            errorNotice = .writeFailed(error.localizedDescription)
             stop()
         }
     }
@@ -271,7 +272,7 @@ final class CSVDataLogger {
         do {
             try FileManager.default.removeItem(at: file.url)
         } catch {
-            errorMessage = "Löschen fehlgeschlagen: \(error.localizedDescription)"
+            errorNotice = .deleteFailed(error.localizedDescription)
         }
         reload()
     }

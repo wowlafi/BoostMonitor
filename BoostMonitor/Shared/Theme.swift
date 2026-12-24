@@ -19,6 +19,11 @@ enum Theme {
         static let statusCaution = Theme.rgb(0xFFD60A)
         /// Rot = Warnung.
         static let statusCritical = Theme.rgb(0xFF453A)
+
+        /// Fläche einer kritischen Warnung. Bewusst viel dunkler und satter als jedes
+        /// Akzent-Rot, zusammen mit weißem Rahmen und gelbem Dreieck unverwechselbar.
+        static let alarmHex = HexColor(red: 0x8E, green: 0x00, blue: 0x0C)
+        static let alarmBackground = alarmHex.color
     }
 
     enum FontSize {
@@ -86,10 +91,10 @@ enum AccentTheme: String, CaseIterable, Codable, Hashable, Identifiable, Sendabl
 
     var title: String {
         switch self {
-        case .gtRed: return "Rot"
-        case .oemBlue: return "Blau"
-        case .iceSilver: return "Weiß/Silber"
-        case .custom: return "Eigene Farbe"
+        case .gtRed: return tr(.accentRed)
+        case .oemBlue: return tr(.accentBlue)
+        case .iceSilver: return tr(.accentSilver)
+        case .custom: return tr(.accentCustom)
         }
     }
 
@@ -237,10 +242,10 @@ enum DisplayFontStyle: String, CaseIterable, Codable, Hashable, Identifiable, Se
     var title: String {
         switch self {
         case .oemClean: return "OEM Clean"
-        case .motorsportCondensed: return "Motorsport (schmal)"
-        case .supercarExpanded: return "Supercar (breit)"
+        case .motorsportCondensed: return tr(.fontMotorsport)
+        case .supercarExpanded: return tr(.fontSupercar)
         case .digitalMono: return "Digital Mono"
-        case .modernRounded: return "Modern (rund)"
+        case .modernRounded: return tr(.fontRounded)
         }
     }
 
@@ -271,8 +276,8 @@ enum FontWeightPreset: String, CaseIterable, Codable, Hashable, Identifiable, Se
     var title: String {
         switch self {
         case .regular: return "Normal"
-        case .semibold: return "Halbfett"
-        case .heavy: return "Fett"
+        case .semibold: return tr(.weightSemibold)
+        case .heavy: return tr(.weightHeavy)
         }
     }
 
@@ -304,9 +309,9 @@ enum TextScalePreset: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 
     var title: String {
         switch self {
-        case .compact: return "Kompakt"
+        case .compact: return tr(.scaleCompact)
         case .normal: return "Normal"
-        case .large: return "Groß"
+        case .large: return tr(.scaleLarge)
         }
     }
 
@@ -382,9 +387,9 @@ enum CardSurfaceStyle: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var title: String {
         switch self {
-        case .oledFlat: return "OLED flach"
-        case .carbonGradient: return "Carbon-Verlauf"
-        case .minimalBorderless: return "Minimal ohne Rahmen"
+        case .oledFlat: return tr(.cardFlat)
+        case .carbonGradient: return tr(.cardCarbon)
+        case .minimalBorderless: return tr(.cardMinimal)
         }
     }
 }
@@ -398,9 +403,9 @@ enum GaugeVisualStyle: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var title: String {
         switch self {
-        case .analogNeedle: return "Zeiger-Instrument"
-        case .digitalArc: return "Digitaler Lichtbogen"
-        case .minimalBar: return "Zahl mit Balken"
+        case .analogNeedle: return tr(.gaugeNeedle)
+        case .digitalArc: return tr(.gaugeArc)
+        case .minimalBar: return tr(.gaugeBar)
         }
     }
 }
@@ -509,8 +514,8 @@ enum TileLayout: String, CaseIterable, Codable, Hashable, Identifiable, Sendable
 
     var title: String {
         switch self {
-        case .grid4: return "Raster"
-        case .boostOilFocus: return "Erster Wert groß"
+        case .grid4: return tr(.tileGrid)
+        case .boostOilFocus: return tr(.tileFocus)
         }
     }
 }
@@ -558,10 +563,18 @@ struct DisplaySettings: Codable, Hashable, Sendable {
     }
 
     /// Umgerechneter Zahlenwert ohne Einheit, zum Beispiel "1,25".
-    func formattedValue(_ value: Double, for metric: TelemetryMetric) -> String {
+    func formattedValue(
+        _ value: Double,
+        for metric: TelemetryMetric,
+        language: AppLanguage = LanguageCenter.shared.language
+    ) -> String {
         if metric == .gear { return TelemetryMetric.gearText(value) }
         if metric == .runTime { return TelemetryMetric.durationText(value) }
-        return TelemetryMetric.format(converted(value, for: metric), digits: fractionDigits(for: metric))
+        return TelemetryMetric.format(
+            converted(value, for: metric),
+            digits: fractionDigits(for: metric),
+            language: language
+        )
     }
 
     /// Umgerechneter Zahlenwert mit Einheit, zum Beispiel "18,1 psi".

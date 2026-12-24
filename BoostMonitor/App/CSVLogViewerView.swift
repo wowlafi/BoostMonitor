@@ -37,7 +37,7 @@ struct CSVLogViewerView: View {
                             .foregroundStyle(Theme.Colors.statusCaution)
                             .padding(.top, 40)
                     } else {
-                        ProgressView("Lade …")
+                        ProgressView(tr(.loading))
                             .padding(.top, 40)
                     }
                 }
@@ -45,12 +45,12 @@ struct CSVLogViewerView: View {
             }
             .background(Theme.Colors.background)
             .navigationTitle(file.date.formatted(
-                .dateTime.day().month().hour().minute().locale(Locale(identifier: "de_DE"))
+                .dateTime.day().month().hour().minute().locale(LanguageCenter.shared.language.locale)
             ))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fertig") { dismiss() }
+                    Button(tr(.done)) { dismiss() }
                 }
                 ToolbarItem(placement: .cancellationAction) {
                     ShareLink(item: file.url)
@@ -97,7 +97,7 @@ struct CSVLogViewerView: View {
 
     @ViewBuilder
     private func content(_ table: CSVLogTable) -> some View {
-        Picker("Messwert", selection: $selection) {
+        Picker(tr(.measurement), selection: $selection) {
             ForEach(table.columns) { column in
                 Text(CSVLogFormat.title(forHeader: column.header)).tag(column.header)
             }
@@ -108,8 +108,8 @@ struct CSVLogViewerView: View {
             statistic("Min", number(series.minimum))
             statistic("Max", number(series.maximum))
             statistic("Ø", number(series.average))
-            statistic("Dauer", TelemetryMetric.durationText(table.duration))
-            statistic("Zeilen", "\(table.rowCount)")
+            statistic(tr(.duration), TelemetryMetric.durationText(table.duration))
+            statistic(tr(.rows), "\(table.rowCount)")
         }
 
         chart
@@ -118,7 +118,7 @@ struct CSVLogViewerView: View {
             .cardSurface(manager.config.cardStyle)
 
         if table.skippedRows > 0 {
-            Text("\(table.skippedRows) beschädigte Zeilen übersprungen.")
+            Text(tr(.skippedRows(table.skippedRows)))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -142,21 +142,21 @@ struct CSVLogViewerView: View {
 
     private func number(_ value: Double?) -> String {
         guard let value else { return "––" }
-        return value.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "de_DE")))
+        return value.formatted(.number.precision(.fractionLength(0...2)).locale(LanguageCenter.shared.language.locale))
     }
 
     private var chart: some View {
         Chart {
             ForEach(series.shown) { point in
-                LineMark(x: .value("Zeit", point.x), y: .value("Wert", point.y))
+                LineMark(x: .value(tr(.time), point.x), y: .value(tr(.valueAxis), point.y))
                     .foregroundStyle(accent)
             }
             if series.shown.count == 1, let only = series.shown.first {
-                PointMark(x: .value("Zeit", only.x), y: .value("Wert", only.y))
+                PointMark(x: .value(tr(.time), only.x), y: .value(tr(.valueAxis), only.y))
                     .foregroundStyle(accent)
             }
             if let marker {
-                RuleMark(x: .value("Auswahl", marker.x))
+                RuleMark(x: .value(tr(.selection), marker.x))
                     .foregroundStyle(Theme.Colors.textSecondary)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .annotation(
@@ -169,7 +169,7 @@ struct CSVLogViewerView: View {
                             color: accent
                         )
                     }
-                PointMark(x: .value("Zeit", marker.x), y: .value("Wert", marker.y))
+                PointMark(x: .value(tr(.time), marker.x), y: .value(tr(.valueAxis), marker.y))
                     .foregroundStyle(Theme.Colors.textPrimary)
             }
         }

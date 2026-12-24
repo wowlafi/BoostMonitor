@@ -48,6 +48,8 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
         var throttlePosition: Double? = nil
         var timingAdvance: Double? = nil
         var ambientTemperature: Double? = nil
+        /// Sprache der Kachel-Texte ("de" oder "en"), ohne Angabe Deutsch.
+        var languageCode: String? = nil
     }
 
     /// Bleibt für die gesamte Laufzeit der Live Activity gleich.
@@ -100,6 +102,7 @@ extension CarTelemetryAttributes.ContentState {
         throttlePosition = try? container.decode(Double.self, forKey: .throttlePosition)
         timingAdvance = try? container.decode(Double.self, forKey: .timingAdvance)
         ambientTemperature = try? container.decode(Double.self, forKey: .ambientTemperature)
+        languageCode = try? container.decodeIfPresent(String.self, forKey: .languageCode)
     }
 
     init(
@@ -142,7 +145,8 @@ extension CarTelemetryAttributes.ContentState {
             massAirFlow: data.massAirFlow,
             throttlePosition: data.throttlePosition,
             timingAdvance: data.timingAdvance,
-            ambientTemperature: data.ambientTemperature
+            ambientTemperature: data.ambientTemperature,
+            languageCode: config.appLanguage.code
         )
     }
 
@@ -171,6 +175,8 @@ extension CarTelemetryAttributes.ContentState {
             return nil
         }
     }
+
+    var language: AppLanguage { AppLanguage(code: languageCode) }
 
     /// Die mitgereisten Einheiten, inklusive Umrechnung und Formatierung.
     var displaySettings: DisplaySettings {

@@ -63,7 +63,8 @@ final class AlertFeedbackManager {
         }
     }
 
-    private(set) var errorMessage: String?
+    private var errorNotice: L10n?
+    var errorMessage: String? { errorNotice?.text }
     private(set) var playing: Playback?
     private(set) var activeCriticalMetrics: Set<TelemetryMetric> = []
     private(set) var acknowledgedCriticalMetrics: Set<TelemetryMetric> = []
@@ -122,6 +123,7 @@ final class AlertFeedbackManager {
         let open = unacknowledgedCriticalMetrics
         guard !open.isEmpty else { return }
         acknowledgedCriticalMetrics.formUnion(open)
+        Haptics.play(.success)
         announced = []
         nextCriticalDate = .distantPast
         if playing == .critical { stopPlayback() }
@@ -245,7 +247,7 @@ final class AlertFeedbackManager {
             let open = unacknowledgedCriticalMetrics
             let names = Self.audibleMetrics.filter { open.contains($0) }.map(\.title)
             if !names.isEmpty {
-                await speak("Achtung: \(names.joined(separator: " und ")) kritisch")
+                await speak(tr(.speakCritical(names)))
                 guard !Task.isCancelled else { return }
             }
         }
@@ -275,7 +277,7 @@ final class AlertFeedbackManager {
             await playTone(Self.criticalWave)
             guard !Task.isCancelled else { return }
             if isSpeechEnabled {
-                await speak("Test: Wassertemperatur kritisch")
+                await speak(tr(.speakTest))
             }
         }
         guard !Task.isCancelled else { return }
@@ -286,7 +288,7 @@ final class AlertFeedbackManager {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         await playTone(ToneFactory.wave(notes: [(880, 0.16), (1_320, 0.22)], volume: 0.5))
         guard !Task.isCancelled, isSpeechEnabled else { return }
-        await speak("Öl warm")
+        await speak(tr(.speakOilWarm))
     }
 
     private func criticalHaptics() {
@@ -308,7 +310,7 @@ final class AlertFeedbackManager {
             player = newPlayer
             newPlayer.play()
         } catch {
-            errorMessage = "Ton konnte nicht abgespielt werden: \(error.localizedDescription)"
+            errorNotice = .soundFailed(error.localizedDescription)
             return
         }
         for _ in 0..<100 {
@@ -321,7 +323,7 @@ final class AlertFeedbackManager {
     private func speak(_ text: String) async {
         guard activateSession() else { return }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
+        utterance.voice = AVSpeechSynthesisVoice(language: LanguageCenter.shared.language.speechCode)
         utterance.preUtteranceDelay = 0.2
         let id = ObjectIdentifier(utterance)
         speakingID = id
@@ -366,10 +368,10 @@ final class AlertFeedbackManager {
             try session.setCategory(.playback, mode: .default, options: [.duckOthers])
             try session.setActive(true)
             isSessionActive = true
-            errorMessage = nil
+            errorNotice = nil
             return true
         } catch {
-            errorMessage = "Ton konnte nicht abgespielt werden: \(error.localizedDescription)"
+            errorNotice = .soundFailed(error.localizedDescription)
             return false
         }
     }

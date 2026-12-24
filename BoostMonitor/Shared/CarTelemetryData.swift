@@ -209,9 +209,9 @@ struct TelemetryConnection: Codable, Hashable, Sendable {
 
     var title: String {
         switch (isConnected, isSimulated) {
-        case (true, true): return "Simulation aktiv"
-        case (true, false): return "Verbunden"
-        case (false, _): return "Nicht verbunden"
+        case (true, true): return tr(.simulationActive)
+        case (true, false): return tr(.connected)
+        case (false, _): return tr(.notConnected)
         }
     }
 }
@@ -230,8 +230,8 @@ enum TelemetryWarningLevel: Int, Codable, Comparable, Hashable, Sendable {
     var title: String {
         switch self {
         case .normal: return "Normal"
-        case .caution: return "Achtung"
-        case .critical: return "Kritisch"
+        case .caution: return tr(.levelCaution)
+        case .critical: return tr(.levelCritical)
         }
     }
 }

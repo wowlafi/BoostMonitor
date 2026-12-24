@@ -12,7 +12,7 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     static let defaultInterval = 3.0
 
     var id = UUID()
-    var name = "Sonder-PID"
+    var name = tr(.customPID)
     var targetMetric: TelemetryMetric = .transmissionTemp
     var isEnabled = true
     /// Vollständige Abfrage als Hex-Text: Modus und PID.
@@ -56,20 +56,20 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     var validationError: String? {
         let request = normalizedCommand
         guard Self.isHex(request), request.count.isMultiple(of: 2), (4...12).contains(request.count) else {
-            return "Der Befehl muss aus 4 bis 12 Hex-Zeichen bestehen, zum Beispiel 22 xx xx."
+            return tr(.pidCommandFormat)
         }
         guard Self.readModes.contains(String(request.prefix(2))) else {
-            return "Erlaubt sind nur Lese-Dienste (01, 09, 1A, 21, 22)."
+            return tr(.pidReadOnly)
         }
         if let header = normalizedCANHeader, !(Self.isHex(header) && [3, 6].contains(header.count)) {
-            return "Der CAN-Header braucht 3 oder 6 Hex-Zeichen, zum Beispiel 7E1."
+            return tr(.pidCANHeader)
         }
         if let header = normalizedResponseHeader {
             guard Self.isHex(header), [3, 8].contains(header.count) else {
-                return "Der Antwort-Header braucht 3 oder 8 Hex-Zeichen, zum Beispiel 7E9."
+                return tr(.pidResponseHeader)
             }
             guard normalizedCANHeader != nil else {
-                return "Ein Antwort-Header braucht auch einen CAN-Header."
+                return tr(.pidResponseNeedsCAN)
             }
         }
         if let error = FormulaEvaluator.syntaxError(in: formula) {
@@ -156,10 +156,10 @@ enum FuelType: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .gasoline: return "Benzin"
+        case .gasoline: return tr(.fuelGasoline)
         case .diesel: return "Diesel"
         case .hybrid: return "Hybrid"
-        case .other: return "Sonstige"
+        case .other: return tr(.fuelOther)
         }
     }
 }
@@ -354,6 +354,17 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
     /// Gilt nur, wenn `usesOwnLayout` an ist.
     var layout: MetricLayout?
 
+    var useCustomAccent = false
+    /// Gelten nur, wenn `useCustomAccent` an ist. Die globale Farbe bleibt unberührt.
+    var accentThemeOverride: AccentTheme?
+    var customAccentHexOverride: String?
+
+    /// Eigene Akzentfarbe dieses Autos, `nil` = globale Farbe verwenden.
+    var accentOverride: (theme: AccentTheme, customHex: String)? {
+        guard useCustomAccent, let theme = accentThemeOverride else { return nil }
+        return (theme, customAccentHexOverride ?? HexColor.defaultCustomHex)
+    }
+
     static let defaultGearTolerancePercent = 12.0
     static let gearNumbers: ClosedRange<Int> = 1...8
 
@@ -383,7 +394,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
     func sanitized() -> VehicleProfile {
         var result = self
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        result.name = trimmed.isEmpty ? "Fahrzeug" : String(trimmed.prefix(60))
+        result.name = trimmed.isEmpty ? tr(.vehicle) : String(trimmed.prefix(60))
         result.linkedVIN = Self.normalizedVIN(linkedVIN)
         result.scales = scales.sanitized()
         result.ambientPressureFallbackBar = ambientPressureFallbackBar.isFinite
@@ -402,6 +413,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         case id, name, notes, fuelType, linkedVIN, linkedAdapterIdentifier, resetPeaksOnSwitch
         case scales, limits, ambientPressureFallbackBar, preferCustomBoostPID, customPIDs
         case usesOwnLayout, layout, gearRatios, gearTolerancePercent
+        case useCustomAccent, accentThemeOverride, customAccentHexOverride
     }
 
     /// Fehlende Einträge erhalten den Standard. Nur der Name ist Pflicht, damit
@@ -423,6 +435,16 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         customPIDs = (try? container.decode([CustomPIDDefinition].self, forKey: .customPIDs)) ?? []
         usesOwnLayout = (try? container.decode(Bool.self, forKey: .usesOwnLayout)) ?? false
         layout = try? container.decode(MetricLayout.self, forKey: .layout)
+        useCustomAccent = (try? container.decodeIfPresent(Bool.self, forKey: .useCustomAccent)) ?? false
+        let storedHex = (try? container.decodeIfPresent(String.self, forKey: .customAccentHexOverride))
+            .flatMap { HexColor($0)?.hex }
+        customAccentHexOverride = storedHex
+        // Frühere Presets werden wie bei der globalen Farbe zur eigenen Farbe.
+        if let raw = try? container.decodeIfPresent(String.self, forKey: .accentThemeOverride) {
+            let accent = AccentTheme.migrated(rawValue: raw, customHex: storedHex)
+            accentThemeOverride = accent.theme
+            customAccentHexOverride = accent.customHex
+        }
         gearRatios = (try? container.decodeIfPresent([Int: Double].self, forKey: .gearRatios)) ?? [:]
         gearTolerancePercent = (try? container.decodeIfPresent(Double.self, forKey: .gearTolerancePercent))
             ?? Self.defaultGearTolerancePercent
@@ -441,25 +463,25 @@ enum VehicleTemplate: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .everyday: return "Alltag / Serie (Standard)"
-        case .sportyPetrol: return "Turbobenziner sportlich (z. B. Golf 7 R)"
-        case .dieselSUV: return "Diesel SUV / 3.0 TDI–CDI (z. B. Q7 / GLK)"
-        case .track: return "Tracktool / Stark getunt"
+        case .everyday: return tr(.templateEveryday)
+        case .sportyPetrol: return tr(.templateSporty)
+        case .dieselSUV: return tr(.templateDiesel)
+        case .track: return tr(.templateTrack)
         }
     }
 
-    private static let disclaimer = "Richtwerte. Es gelten die Vorgaben von Hersteller bzw. Tuner."
+    private static var disclaimer: String { tr(.templateDisclaimer) }
 
     func makeProfile() -> VehicleProfile {
         var profile = VehicleProfile(name: title)
         profile.notes = Self.disclaimer
         switch self {
         case .everyday:
-            profile.name = "Alltag / Serie"
+            profile.name = tr(.nameEveryday)
             profile.apply(boostMax: 1.5, boostShift: 1.2, boostWarn: 1.4)
             profile.apply(rpmMax: 6_500, start: 4_000, redline: 6_000, warn: 6_300)
         case .sportyPetrol:
-            profile.name = "Turbobenziner sportlich"
+            profile.name = tr(.nameSporty)
             profile.apply(boostMax: 2.0, boostShift: 1.6, boostWarn: 1.8)
             profile.apply(rpmMax: 7_200, start: 4_200, redline: 6_700, warn: 6_900)
             profile.useLayout(
@@ -481,8 +503,7 @@ enum VehicleTemplate: String, CaseIterable, Identifiable, Sendable {
             profile.apply(boostMax: 3.0, boostShift: 2.4, boostWarn: 2.7)
             profile.apply(rpmMax: 8_200, start: 5_000, redline: 7_800, warn: 8_000)
             profile.preferCustomBoostPID = true
-            profile.notes = Self.disclaimer
-                + " Ladedruck über 1,5 bar braucht eine Sonder-PID, weil der Standard bei 255 kPa endet."
+            profile.notes = Self.disclaimer + " " + tr(.templateTrackNote)
         }
         return profile
     }

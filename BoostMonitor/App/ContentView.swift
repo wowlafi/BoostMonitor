@@ -13,7 +13,7 @@ struct ContentView: View {
             Tab("Cockpit", systemImage: "gauge.with.needle") {
                 DashboardView()
             }
-            Tab("Verlauf", systemImage: "chart.xyaxis.line") {
+            Tab(tr(.tabHistory), systemImage: "chart.xyaxis.line") {
                 ChartsView()
             }
             Tab("Tools", systemImage: "wrench.and.screwdriver") {
@@ -28,6 +28,8 @@ struct ContentView: View {
         // Erfasst auch System-Elemente wie Picker, Buttons und Listenzeilen.
         .fontDesign(manager.config.fontStyle.design)
         .fontWidth(manager.config.fontStyle.width)
+        // Datums- und Zeitformate folgen der Menüsprache.
+        .environment(\.locale, manager.config.appLanguage.locale)
         .onChange(of: keepDisplayAwake, initial: true) { _, keepAwake in
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }

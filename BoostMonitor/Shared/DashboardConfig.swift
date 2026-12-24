@@ -328,8 +328,12 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         }
     }
 
-    var title: String { spec.title }
-    var shortLabel: String { spec.shortLabel }
+    var title: String { title(in: LanguageCenter.shared.language) }
+    var shortLabel: String { shortLabel(in: LanguageCenter.shared.language) }
+
+    /// Die Kachel übergibt die Sprache aus ihrem Zustand ausdrücklich.
+    func title(in language: AppLanguage) -> String { L10n.metricTitle(self).text(language) }
+    func shortLabel(in language: AppLanguage) -> String { L10n.metricShortLabel(self).text(language) }
     var symbolName: String { spec.symbolName }
     var unit: String { spec.unit }
     var fractionDigits: Int { spec.fractionDigits }
@@ -363,15 +367,19 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         "\(formattedValue(value)) \(unit)"
     }
 
-    /// Deutsche Zahlendarstellung mit fester Anzahl Nachkommastellen.
-    static func format(_ value: Double, digits: Int) -> String {
+    /// Zahlendarstellung der Menüsprache mit fester Anzahl Nachkommastellen.
+    static func format(
+        _ value: Double,
+        digits: Int,
+        language: AppLanguage = LanguageCenter.shared.language
+    ) -> String {
         let scale = pow(10.0, Double(digits))
         let rounded = (value * scale).rounded() / scale
         // Verhindert die Anzeige "-0,00" bei Werten knapp unter null.
         let cleaned = rounded == 0 ? 0 : rounded
         return String(
             format: "%.\(digits)f",
-            locale: Locale(identifier: "de_DE"),
+            locale: language.locale,
             cleaned
         )
     }
@@ -388,10 +396,10 @@ enum MetricGroup: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .engine: return "Motor & Ladedruck"
-        case .temperatures: return "Temperaturen"
-        case .mixtureElectrics: return "Gemisch & Elektrik"
-        case .performance: return "Performance & Diagnose"
+        case .engine: return tr(.groupEngine)
+        case .temperatures: return tr(.groupTemperatures)
+        case .mixtureElectrics: return tr(.groupMixture)
+        case .performance: return tr(.groupPerformance)
         }
     }
 }
@@ -424,10 +432,10 @@ enum DashboardLayoutPreset: String, CaseIterable, Codable, Hashable, Identifiabl
 
     var title: String {
         switch self {
-        case .classic: return "Klassisch (2 Instrumente)"
-        case .singleFocus: return "Ein großes Instrument"
-        case .digitalGrid: return "Digital-Raster"
-        case .compactList: return "Kompakte Liste"
+        case .classic: return tr(.layoutClassic)
+        case .singleFocus: return tr(.layoutSingle)
+        case .digitalGrid: return tr(.layoutGrid)
+        case .compactList: return tr(.layoutList)
         }
     }
 }
@@ -443,10 +451,10 @@ enum PeakHoldDuration: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var title: String {
         switch self {
-        case .untilReset: return "Bis Reset"
-        case .seconds3: return "3 Sek."
-        case .seconds5: return "5 Sek."
-        case .seconds10: return "10 Sek."
+        case .untilReset: return tr(.holdUntilReset)
+        case .seconds3: return tr(.holdSeconds(3))
+        case .seconds5: return tr(.holdSeconds(5))
+        case .seconds10: return tr(.holdSeconds(10))
         }
     }
 
@@ -470,8 +478,8 @@ enum ShiftLightSource: String, CaseIterable, Codable, Hashable, Identifiable, Se
 
     var title: String {
         switch self {
-        case .engineRPM: return "Drehzahl"
-        case .boostPressure: return "Ladedruck"
+        case .engineRPM: return TelemetryMetric.rpm.title
+        case .boostPressure: return TelemetryMetric.boost.title
         }
     }
 }
@@ -532,6 +540,9 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     static let savedColorLimit = 5
     static let nightDimRange: ClosedRange<Double> = 0.2...1
     static let shiftPointRange: ClosedRange<Double> = 3_000...8_000
+
+    /// Menüsprache, unabhängig von Einheiten und CSV-Format.
+    var appLanguage: AppLanguage = .system
 
     // Design
     var accentTheme: AccentTheme = .gtRed
@@ -612,14 +623,24 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     }
 
     mutating func saveCustomColor() {
-        guard canSaveCustomColor, let color = HexColor(customAccentHex) else { return }
+        saveColor(customAccentHex)
+    }
+
+    /// Belegt den nächsten freien Farbplatz.
+    mutating func saveColor(_ hex: String) {
+        guard savedCustomColors.count < Self.savedColorLimit, let color = HexColor(hex),
+              !savedCustomColors.contains(color.hex) else { return }
         savedCustomColors.append(color.hex)
     }
 
     /// Ersetzt einen Farbplatz durch die gerade aktive Farbe.
     mutating func overwriteSavedColor(at index: Int) {
+        overwriteSavedColor(at: index, with: accentTheme.hex(custom: customAccentHex))
+    }
+
+    mutating func overwriteSavedColor(at index: Int, with hex: String) {
         guard savedCustomColors.indices.contains(index),
-              let color = HexColor(accentTheme.hex(custom: customAccentHex)),
+              let color = HexColor(hex),
               !savedCustomColors.contains(color.hex) else { return }
         savedCustomColors[index] = color.hex
     }
@@ -770,7 +791,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         case layout, metricOrder, hiddenMetrics, primaryMetric, secondaryMetric, chartMetrics
         case showShiftLight, shiftLightSource, shiftPointRPM, showWarmUpBadge, showPeaks
         case carPlayLayout, carPlayMetrics
-        case customAccentHex, savedCustomColors, peakHold, nightDimLevel
+        case customAccentHex, savedCustomColors, peakHold, nightDimLevel, appLanguage
     }
 
     /// Fehlende oder unbekannte Einträge fallen einzeln auf den Standard zurück,
@@ -805,6 +826,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         fontWeight = read(.fontWeight, or: fontWeight)
         textScale = read(.textScale, or: textScale)
         cardStyle = read(.cardStyle, or: cardStyle)
+        appLanguage = (try? container.decodeIfPresent(AppLanguage.self, forKey: .appLanguage)) ?? .system
         gaugeStyle = read(.gaugeStyle, or: gaugeStyle)
         layout = read(.layout, or: layout)
         primaryMetric = read(.primaryMetric, or: primaryMetric)

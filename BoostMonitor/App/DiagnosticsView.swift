@@ -27,49 +27,49 @@ enum DiagnosticsError: Error, Sendable {
 
     var message: String {
         switch self {
-        case .notReady: return "Keine Verbindung zum Fahrzeug. Verbinde den Adapter und schalte die Zündung ein."
-        case .busy: return "Es läuft bereits eine Abfrage."
-        case .interrupted: return "Die Verbindung wurde während der Abfrage unterbrochen."
+        case .notReady: return tr(.diagNotReady)
+        case .busy: return tr(.diagBusy)
+        case .interrupted: return tr(.diagInterrupted)
         }
     }
 }
 
 /// Kurze Beschreibungen gängiger Codes.
 enum TroubleCodeCatalog {
-    static let fallback = "Herstellerspezifische Prüfung per Werkstatt/VCDS/OBDeleven empfohlen"
+    static var fallback: String { tr(.diagCodeFallback) }
 
-    private static let descriptions: [String: String] = [
-        "P0100": "Luftmassenmesser: Stromkreis fehlerhaft",
-        "P0101": "Luftmassenmesser: Signal unplausibel",
-        "P0102": "Luftmassenmesser: Signal zu niedrig",
-        "P0103": "Luftmassenmesser: Signal zu hoch",
-        "P0104": "Luftmassenmesser: Signal sporadisch",
-        "P0115": "Kühlmittel-Temperatursensor: Stromkreis fehlerhaft",
-        "P0116": "Kühlmittel-Temperatursensor: Signal unplausibel",
-        "P0117": "Kühlmittel-Temperatursensor: Signal zu niedrig",
-        "P0118": "Kühlmittel-Temperatursensor: Signal zu hoch",
-        "P0128": "Motor wird nicht warm genug, oft ein hängendes Thermostat",
-        "P0171": "Gemisch zu mager (Bank 1)",
-        "P0172": "Gemisch zu fett (Bank 1)",
-        "P0173": "Gemischregelung fehlerhaft (Bank 2)",
-        "P0174": "Gemisch zu mager (Bank 2)",
-        "P0234": "Ladedruck zu hoch (Overboost)",
-        "P0299": "Ladedruck zu niedrig (Underboost)",
-        "P0300": "Zündaussetzer auf wechselnden Zylindern",
-        "P0301": "Zündaussetzer Zylinder 1",
-        "P0302": "Zündaussetzer Zylinder 2",
-        "P0303": "Zündaussetzer Zylinder 3",
-        "P0304": "Zündaussetzer Zylinder 4",
-        "P0305": "Zündaussetzer Zylinder 5",
-        "P0306": "Zündaussetzer Zylinder 6",
-        "P0401": "Abgasrückführung: Durchfluss zu gering",
-        "P0420": "Katalysator: Wirkung unter dem Sollwert (Bank 1)",
-        "P0562": "Bordspannung zu niedrig",
-        "P2015": "Saugrohrklappen: Positionssensor unplausibel (Bank 1)"
+    private static let descriptions: [String: L10n] = [
+        "P0100": L10n("Luftmassenmesser: Stromkreis fehlerhaft", "Mass air flow sensor: circuit fault"),
+        "P0101": L10n("Luftmassenmesser: Signal unplausibel", "Mass air flow sensor: implausible signal"),
+        "P0102": L10n("Luftmassenmesser: Signal zu niedrig", "Mass air flow sensor: signal too low"),
+        "P0103": L10n("Luftmassenmesser: Signal zu hoch", "Mass air flow sensor: signal too high"),
+        "P0104": L10n("Luftmassenmesser: Signal sporadisch", "Mass air flow sensor: intermittent signal"),
+        "P0115": L10n("Kühlmittel-Temperatursensor: Stromkreis fehlerhaft", "Coolant temperature sensor: circuit fault"),
+        "P0116": L10n("Kühlmittel-Temperatursensor: Signal unplausibel", "Coolant temperature sensor: implausible signal"),
+        "P0117": L10n("Kühlmittel-Temperatursensor: Signal zu niedrig", "Coolant temperature sensor: signal too low"),
+        "P0118": L10n("Kühlmittel-Temperatursensor: Signal zu hoch", "Coolant temperature sensor: signal too high"),
+        "P0128": L10n("Motor wird nicht warm genug, oft ein hängendes Thermostat", "Engine does not warm up enough, often a stuck thermostat"),
+        "P0171": L10n("Gemisch zu mager (Bank 1)", "Mixture too lean (bank 1)"),
+        "P0172": L10n("Gemisch zu fett (Bank 1)", "Mixture too rich (bank 1)"),
+        "P0173": L10n("Gemischregelung fehlerhaft (Bank 2)", "Fuel trim fault (bank 2)"),
+        "P0174": L10n("Gemisch zu mager (Bank 2)", "Mixture too lean (bank 2)"),
+        "P0234": L10n("Ladedruck zu hoch (Overboost)", "Boost too high (overboost)"),
+        "P0299": L10n("Ladedruck zu niedrig (Underboost)", "Boost too low (underboost)"),
+        "P0300": L10n("Zündaussetzer auf wechselnden Zylindern", "Random misfire across cylinders"),
+        "P0301": L10n("Zündaussetzer Zylinder 1", "Misfire cylinder 1"),
+        "P0302": L10n("Zündaussetzer Zylinder 2", "Misfire cylinder 2"),
+        "P0303": L10n("Zündaussetzer Zylinder 3", "Misfire cylinder 3"),
+        "P0304": L10n("Zündaussetzer Zylinder 4", "Misfire cylinder 4"),
+        "P0305": L10n("Zündaussetzer Zylinder 5", "Misfire cylinder 5"),
+        "P0306": L10n("Zündaussetzer Zylinder 6", "Misfire cylinder 6"),
+        "P0401": L10n("Abgasrückführung: Durchfluss zu gering", "Exhaust gas recirculation: flow too low"),
+        "P0420": L10n("Katalysator: Wirkung unter dem Sollwert (Bank 1)", "Catalyst efficiency below threshold (bank 1)"),
+        "P0562": L10n("Bordspannung zu niedrig", "System voltage too low"),
+        "P2015": L10n("Saugrohrklappen: Positionssensor unplausibel (Bank 1)", "Intake manifold flap: position sensor implausible (bank 1)")
     ]
 
     static func description(for code: String) -> String {
-        descriptions[code] ?? fallback
+        descriptions[code]?.text ?? fallback
     }
 }
 
@@ -80,7 +80,7 @@ enum TroubleCodeCatalog {
 struct DiagnosticsView: View {
     @Environment(TelemetryManager.self) private var manager
     @State private var report: DiagnosticReport?
-    @State private var errorText: String?
+    @State private var failure: DiagnosticsError?
     @State private var clearResult: ClearCodesResult?
     @State private var isBusy = false
     @State private var isAskingToClear = false
@@ -112,33 +112,33 @@ struct DiagnosticsView: View {
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
-        .navigationTitle("Diagnose")
+        .navigationTitle(tr(.diagTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { manager.setDiagnosticsScreen(visible: true) }
         .onDisappear { manager.setDiagnosticsScreen(visible: false) }
         .confirmationDialog(
-            "Fehlerspeicher löschen?",
+            tr(.clearQuestion),
             isPresented: $isAskingToClear,
             titleVisibility: .visible
         ) {
-            Button("Weiter", role: .destructive) {
+            Button(tr(.next), role: .destructive) {
                 // Der erste Dialog muss erst geschlossen sein.
                 Task {
                     try? await Task.sleep(for: .milliseconds(400))
                     isAskingAgain = true
                 }
             }
-            Button("Abbrechen", role: .cancel) {}
+            Button(tr(.cancel), role: .cancel) {}
         } message: {
-            Text("Wurde die Fehlerursache behoben? Sonst kommt der Fehler wieder. Gelöscht werden alle abgasrelevanten OBD2-Steuergeräte gleichzeitig (Motor, ggf. Getriebe), nicht ABS, Airbag oder Komfort.")
+            Text(tr(.clearExplanation))
         }
-        .alert("Letzte Warnung", isPresented: $isAskingAgain) {
-            Button("Jetzt löschen", role: .destructive) {
+        .alert(tr(.lastWarning), isPresented: $isAskingAgain) {
+            Button(tr(.clearNow), role: .destructive) {
                 clear()
             }
-            Button("Abbrechen", role: .cancel) {}
+            Button(tr(.cancel), role: .cancel) {}
         } message: {
-            Text("Alle HU/AU-Readiness-Monitore (0101) werden zurückgesetzt und springen auf „Offen“. Bis sie wieder durchgelaufen sind, kann die Abgasuntersuchung scheitern. Das lässt sich nicht rückgängig machen.")
+            Text(tr(.clearConsequence))
         }
     }
 
@@ -148,25 +148,25 @@ struct DiagnosticsView: View {
                 read()
             } label: {
                 HStack {
-                    Label("Fehlerspeicher auslesen", systemImage: "stethoscope")
+                    Label(tr(.readCodes), systemImage: "stethoscope")
                     Spacer()
                     if isBusy { ProgressView() }
                 }
             }
             .disabled(!canRead)
             if manager.dataSourceMode != .obd2 {
-                Text("Die Diagnose braucht den OBD2-Adapter als Datenquelle.")
+                Text(tr(.diagNeedsAdapter))
                     .foregroundStyle(Theme.Colors.textSecondary)
             } else if manager.adapterState.phase != .live {
                 Text(DiagnosticsError.notReady.message)
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
-            if let errorText {
-                Text(errorText)
+            if let failure {
+                Text(failure.message)
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
         } footer: {
-            Text("Auslesen ändert nichts am Fahrzeug. Die Live-Werte pausieren währenddessen kurz. Bei manchen Fahrzeugen antwortet über Standard-OBD2 nur das Motorsteuergerät (7E8).")
+            Text(tr(.readFooter))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -174,18 +174,18 @@ struct DiagnosticsView: View {
     private func statusSection(_ report: DiagnosticReport) -> some View {
         Section {
             if let status = report.monitorStatus {
-                LabeledContent("Motorkontrollleuchte") {
-                    Text(status.isMalfunctionLampOn ? "AN" : "Aus")
+                LabeledContent(tr(.mil)) {
+                    Text(status.isMalfunctionLampOn ? tr(.milOn) : tr(.off))
                         .foregroundStyle(
                             status.isMalfunctionLampOn ? Theme.Colors.statusCritical : Theme.Colors.statusNormal
                         )
                 }
-                LabeledContent("Anzahl laut Motorsteuergerät", value: "\(status.storedCodeCount)")
+                LabeledContent(tr(.codeCountECU), value: "\(status.storedCodeCount)")
             } else {
-                LabeledContent("Motorkontrollleuchte", value: "keine Antwort")
+                LabeledContent(tr(.mil), value: tr(.noAnswerLower))
             }
-            LabeledContent("Seit Fehlerlöschen", value: distanceText(report.distanceSinceClearKm))
-            LabeledContent("Mit leuchtender MIL", value: distanceText(report.distanceWithLampKm))
+            LabeledContent(tr(.sinceClear), value: distanceText(report.distanceSinceClearKm))
+            LabeledContent(tr(.withMIL), value: distanceText(report.distanceWithLampKm))
         } header: {
             Text("Status · \(report.date.formatted(date: .omitted, time: .shortened))")
         }
@@ -205,22 +205,22 @@ struct DiagnosticsView: View {
                         }
                     }
                 )) {
-                    codeRows("Gespeichert (Mode 03)", codes: ecu.storedCodes)
-                    codeRows("Schwebend (Mode 07)", codes: ecu.pendingCodes)
+                    codeRows(tr(.storedCodes), codes: ecu.storedCodes)
+                    codeRows(tr(.pendingCodes), codes: ecu.pendingCodes)
                 } label: {
-                    Label("\(ecu.codeCount) Fehler", systemImage: "exclamationmark.triangle.fill")
+                    Label(tr(.faultCount(ecu.codeCount)), systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Theme.Colors.statusCritical)
                 }
             } else if ecu.storedCodes != nil {
-                Label("Keine Fehler", systemImage: "checkmark.circle.fill")
+                Label(tr(.noFaults), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Theme.Colors.statusNormal)
                 if ecu.pendingCodes == nil {
-                    note("Schwebende Codes (Mode 07): keine Antwort")
+                    note(tr(.pendingNoAnswer))
                 }
             } else if ecu.pendingCodes != nil {
-                note("Keine schwebenden Codes. Gespeicherte Codes (Mode 03): keine Antwort")
+                note(tr(.storedNoAnswer))
             } else {
-                note("Keine verwertbare Antwort auf die Fehlerabfrage")
+                note(tr(.noUsableAnswer))
             }
         }
         .listRowBackground(Theme.Colors.card)
@@ -238,7 +238,7 @@ struct DiagnosticsView: View {
             .dashFont(13, .value)
         if let codes {
             if codes.isEmpty {
-                note("Keine")
+                note(tr(.nothing))
             }
             ForEach(codes, id: \.self) { code in
                 VStack(alignment: .leading, spacing: 3) {
@@ -249,7 +249,7 @@ struct DiagnosticsView: View {
                 }
             }
         } else {
-            note("Keine Antwort")
+            note(tr(.noAnswer))
         }
     }
 
@@ -259,22 +259,22 @@ struct DiagnosticsView: View {
 
         return Section {
             if monitors.isEmpty {
-                Text("Das Fahrzeug meldet keine Readiness-Monitore.")
+                Text(tr(.noMonitors))
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
             ForEach(monitors) { monitor in
                 LabeledContent(monitor.name) {
                     Label(
-                        monitor.isReady ? "Bereit" : "Offen",
+                        monitor.isReady ? tr(.ready) : tr(.open),
                         systemImage: monitor.isReady ? "checkmark.circle.fill" : "clock"
                     )
                     .foregroundStyle(monitor.isReady ? Theme.Colors.statusNormal : Theme.Colors.statusCaution)
                 }
             }
         } header: {
-            Text(monitors.isEmpty ? "Readiness" : "Readiness · \(status?.isCompressionIgnition == true ? "Diesel" : "Otto")")
+            Text(monitors.isEmpty ? "Readiness" : "Readiness · \(status?.isCompressionIgnition == true ? "Diesel" : tr(.sparkIgnition))")
         } footer: {
-            Text("„Offen“ heißt: Die Selbstprüfung ist seit dem letzten Löschen noch nicht durchgelaufen.")
+            Text(tr(.openExplanation))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -284,7 +284,7 @@ struct DiagnosticsView: View {
             Button {
                 isAskingToClear = true
             } label: {
-                Label("Fehlerspeicher löschen (Mode 04)", systemImage: "trash")
+                Label(tr(.clearCodes), systemImage: "trash")
                     .dashFont(16, .value)
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, minHeight: 46)
@@ -294,12 +294,14 @@ struct DiagnosticsView: View {
             .disabled(!canClear)
             .opacity(canClear ? 1 : 0.35)
             if !manager.canClearTroubleCodes {
-                note("Nur bei stehendem Motor (Zündung EIN, RPM = 0) mit verbundenem Adapter.")
+                note(tr(.clearOnlyStopped))
             }
             if let clearResult {
                 Text(message(for: clearResult))
                     .foregroundStyle(color(for: clearResult))
             }
+        } header: {
+            Label(tr(.expertMode04), systemImage: "wrench.adjustable")
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -307,15 +309,13 @@ struct DiagnosticsView: View {
     private func message(for result: ClearCodesResult) -> String {
         switch result {
         case .cleared(let alsoRejected):
-            return alsoRejected
-                ? "Gelöscht, aber mindestens ein Steuergerät hat abgelehnt. Bitte die Karten prüfen."
-                : "Fehlerspeicher gelöscht. Der Stand oben wurde neu ausgelesen."
+            return alsoRejected ? tr(.clearedPartly) : tr(.cleared)
         case .rejected:
-            return "Das Steuergerät hat das Löschen abgelehnt. Zündung EIN und Motor AUS prüfen."
+            return tr(.clearRejected)
         case .noAnswer:
-            return "Keine Bestätigung erhalten. Die Karten oben zeigen den aktuellen Stand."
+            return tr(.clearNoAnswer)
         case .engineNotStopped:
-            return "Nicht gelöscht: Die Drehzahl war nicht sicher 0."
+            return tr(.clearNotStopped)
         }
     }
 
@@ -331,7 +331,7 @@ struct DiagnosticsView: View {
     }
 
     private func distanceText(_ kilometers: Int?) -> String {
-        kilometers.map { "\($0) km" } ?? "nicht unterstützt"
+        kilometers.map { "\($0) km" } ?? tr(.notSupported)
     }
 
     private func read() {
@@ -351,7 +351,7 @@ struct DiagnosticsView: View {
         _ job: @escaping @MainActor () async -> Result<DiagnosticOutcome, DiagnosticsError>
     ) {
         isBusy = true
-        errorText = nil
+        failure = nil
         clearResult = nil
         Task { @MainActor in
             let result = await job()
@@ -362,7 +362,7 @@ struct DiagnosticsView: View {
                 clearResult = outcome.clearResult
             case .failure(let error):
                 report = nil
-                errorText = error.message
+                failure = error
             }
         }
     }
@@ -385,17 +385,17 @@ struct AdapterDiagnosticsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("Abfragerate", value: "\(TelemetryMetric.format(snapshot.requestsPerSecond, digits: 1)) Hz")
+            LabeledContent(tr(.pollRate), value: "\(TelemetryMetric.format(snapshot.requestsPerSecond, digits: 1)) Hz")
             LabeledContent(
-                "Ø Antwortzeit",
+                tr(.responseTime),
                 value: snapshot.averageResponseMilliseconds.map { "\(Int($0.rounded())) ms" } ?? "––"
             )
-            LabeledContent("Protokoll") {
+            LabeledContent(tr(.protocolLabel)) {
                 Text(snapshot.protocolName ?? "––")
                     .lineLimit(2)
                     .multilineTextAlignment(.trailing)
             }
-            Button("Protokoll neu abfragen (ATDP)") {
+            Button(tr(.queryProtocol)) {
                 manager.requestAdapterProtocol()
             }
             .buttonStyle(.borderless)
@@ -404,7 +404,7 @@ struct AdapterDiagnosticsPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if snapshot.lines.isEmpty {
-                        Text("Noch keine Kommunikation.")
+                        Text(tr(.noTraffic))
                     }
                     // Neueste Zeile oben.
                     ForEach(snapshot.lines.reversed()) { line in
@@ -418,12 +418,12 @@ struct AdapterDiagnosticsPanel: View {
             .frame(height: 220)
 
             HStack {
-                Button(didCopy ? "Kopiert" : "In Zwischenablage kopieren") {
+                Button(didCopy ? tr(.copied) : tr(.copyClipboard)) {
                     UIPasteboard.general.string = snapshot.lines.map(text(of:)).joined(separator: "\n")
                     didCopy = true
                 }
                 Spacer()
-                Button("Leeren", role: .destructive) {
+                Button(tr(.clearTrace), role: .destructive) {
                     manager.clearAdapterTrace()
                     snapshot.lines = []
                 }

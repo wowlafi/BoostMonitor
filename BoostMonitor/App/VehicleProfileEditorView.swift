@@ -8,6 +8,7 @@ struct VehicleProfileEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: VehicleProfile
     @State private var isConfirmingDeletion = false
+    @State private var isExpertOpen = false
 
     init(profile: VehicleProfile) {
         _draft = State(initialValue: profile)
@@ -25,25 +26,26 @@ struct VehicleProfileEditorView: View {
             gearSection
             temperatureLimitSection
             otherLimitSection
-            obdSection
+            accentSection
             layoutSection
             if draft.usesOwnLayout {
                 layoutValueSection
                 carPlaySection
             }
+            expertSection
             actionSection
         }
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(draft.name.isEmpty ? "Fahrzeug" : draft.name)
+        .navigationTitle(draft.name.isEmpty ? tr(.vehicle) : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { manager.setGearCalibration(active: true) }
         .onDisappear { manager.setGearCalibration(active: false) }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Sichern") {
+                Button(tr(.save)) {
                     manager.profileStore.update(draft)
                     dismiss()
                 }
@@ -54,15 +56,15 @@ struct VehicleProfileEditorView: View {
     // MARK: Stammdaten
 
     private var baseSection: some View {
-        Section("Stammdaten") {
+        Section(tr(.masterData)) {
             TextField("Name", text: $draft.name)
-            TextField("Notizen", text: $draft.notes, axis: .vertical)
-            Picker("Kraftstoff", selection: $draft.fuelType) {
+            TextField(tr(.notes), text: $draft.notes, axis: .vertical)
+            Picker(tr(.fuel), selection: $draft.fuelType) {
                 ForEach(FuelType.allCases) { fuel in
                     Text(fuel.title).tag(fuel)
                 }
             }
-            Toggle("Peaks beim Wechsel zurücksetzen", isOn: $draft.resetPeaksOnSwitch)
+            Toggle(tr(.resetPeaksOnSwitch), isOn: $draft.resetPeaksOnSwitch)
                 .tint(accent)
         }
         .listRowBackground(Theme.Colors.card)
@@ -72,27 +74,27 @@ struct VehicleProfileEditorView: View {
         let vin = manager.adapterState.vin
 
         return Section {
-            TextField("FIN (17 Zeichen)", text: optionalText(\.linkedVIN))
+            TextField(tr(.vinField), text: optionalText(\.linkedVIN))
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
-            Button("Aktuell verbundene FIN übernehmen") {
+            Button(tr(.takeVIN)) {
                 draft.linkedVIN = vin
             }
             .disabled(vin == nil)
-            LabeledContent("Verbundenes Auto", value: vin ?? "keine FIN")
-            Button("Aktuellen Adapter merken") {
+            LabeledContent(tr(.connectedCar), value: vin ?? tr(.noVINValue))
+            Button(tr(.rememberAdapter)) {
                 draft.linkedAdapterIdentifier = manager.adapterState.activeDeviceID?.uuidString
             }
             .disabled(manager.adapterState.activeDeviceID == nil)
             if draft.linkedAdapterIdentifier != nil {
-                Button("Adapter-Zuordnung entfernen", role: .destructive) {
+                Button(tr(.forgetAdapter), role: .destructive) {
                     draft.linkedAdapterIdentifier = nil
                 }
             }
         } header: {
-            Text("Fahrzeug-Erkennung")
+            Text(tr(.vehicleDetection))
         } footer: {
-            Text("Mit FIN schaltet die App beim Verbinden automatisch auf dieses Profil. Der gemerkte Adapter dient nur zur Information.")
+            Text(tr(.vinHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -101,41 +103,41 @@ struct VehicleProfileEditorView: View {
 
     private var scaleSection: some View {
         Section {
-            NumberRow("Ladedruck min (bar)", value: $draft.scales.boostMinBar)
-            NumberRow("Ladedruck max (bar)", value: $draft.scales.boostMaxBar)
-            NumberRow("Öldruck max (bar)", value: $draft.scales.oilPressureMaxBar)
-            NumberRow("Drehzahl max (U/min)", value: $draft.scales.rpmMax)
-            NumberRow("Raildruck max (bar)", value: $draft.scales.railPressureMaxBar)
-            NumberRow("Geschwindigkeit max (km/h)", value: $draft.scales.speedMax)
-            NumberRow("Spannung min (V)", value: $draft.scales.voltageMin)
-            NumberRow("Spannung max (V)", value: $draft.scales.voltageMax)
+            NumberRow(tr(.boostMin), value: $draft.scales.boostMinBar)
+            NumberRow(tr(.boostMax), value: $draft.scales.boostMaxBar)
+            NumberRow(tr(.oilPressureMax), value: $draft.scales.oilPressureMaxBar)
+            NumberRow(tr(.rpmMax), value: $draft.scales.rpmMax)
+            NumberRow(tr(.railMax), value: $draft.scales.railPressureMaxBar)
+            NumberRow(tr(.speedMax), value: $draft.scales.speedMax)
+            NumberRow(tr(.voltageMin), value: $draft.scales.voltageMin)
+            NumberRow(tr(.voltageMax), value: $draft.scales.voltageMax)
         } header: {
-            Text("Skalen")
+            Text(tr(.scales))
         } footer: {
-            Text("Alle Angaben in bar, °C und km/h. Unsinnige Bereiche werden beim Sichern korrigiert.")
+            Text(tr(.scalesHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private var temperatureScaleSection: some View {
-        Section("Temperatur-Skalen (°C)") {
-            NumberRow("Öl min", value: $draft.scales.oilTempMinC)
-            NumberRow("Öl max", value: $draft.scales.oilTempMaxC)
-            NumberRow("Wasser min", value: $draft.scales.coolantTempMinC)
-            NumberRow("Wasser max", value: $draft.scales.coolantTempMaxC)
-            NumberRow("Getriebe min", value: $draft.scales.transmissionTempMinC)
-            NumberRow("Getriebe max", value: $draft.scales.transmissionTempMaxC)
-            NumberRow("Ansaugluft min", value: $draft.scales.intakeTempMinC)
-            NumberRow("Ansaugluft max", value: $draft.scales.intakeTempMaxC)
+        Section(tr(.temperatureScales)) {
+            NumberRow(tr(.oilMin), value: $draft.scales.oilTempMinC)
+            NumberRow(tr(.oilMax), value: $draft.scales.oilTempMaxC)
+            NumberRow(tr(.waterMin), value: $draft.scales.coolantTempMinC)
+            NumberRow(tr(.waterMax), value: $draft.scales.coolantTempMaxC)
+            NumberRow(tr(.transMin), value: $draft.scales.transmissionTempMinC)
+            NumberRow(tr(.transMax), value: $draft.scales.transmissionTempMaxC)
+            NumberRow(tr(.intakeMin), value: $draft.scales.intakeTempMinC)
+            NumberRow(tr(.intakeMax), value: $draft.scales.intakeTempMaxC)
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private var shiftLightSection: some View {
         Section("Shift-Light") {
-            NumberRow("Erste LED ab (U/min)", value: $draft.scales.shiftLightStartRpm)
-            NumberRow("Blinken ab (U/min)", value: $draft.scales.shiftLightRedlineRpm)
-            NumberRow("Bei Ladedruck: blinken ab (bar)", value: $draft.scales.shiftLightBoostMaxBar)
+            NumberRow(tr(.firstLED), value: $draft.scales.shiftLightStartRpm)
+            NumberRow(tr(.blinkFrom), value: $draft.scales.shiftLightRedlineRpm)
+            NumberRow(tr(.blinkBoost), value: $draft.scales.shiftLightBoostMaxBar)
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -146,14 +148,14 @@ struct VehicleProfileEditorView: View {
         let ratio = manager.currentGearRatio
 
         return Section {
-            LabeledContent("Aktuell (U/min pro km/h)") {
+            LabeledContent(tr(.currentRatio)) {
                 Text(ratio.map { TelemetryMetric.format($0, digits: 1) } ?? "––")
                     .monospacedDigit()
             }
             ForEach(Array(VehicleProfile.gearNumbers), id: \.self) { gear in
                 VStack(alignment: .leading, spacing: 6) {
-                    OptionalNumberRow("Gang \(gear)", value: gearRatio(gear))
-                    Button("Gang \(gear) übernehmen") {
+                    OptionalNumberRow(tr(.gearNumber(gear)), value: gearRatio(gear))
+                    Button(tr(.takeGear(gear))) {
                         if let current = manager.currentGearRatio {
                             draft.gearRatios[gear] = (current * 10).rounded() / 10
                         }
@@ -163,16 +165,16 @@ struct VehicleProfileEditorView: View {
                     .disabled(ratio == nil)
                 }
             }
-            NumberRow("Toleranz (± %)", value: $draft.gearTolerancePercent)
+            NumberRow(tr(.tolerance), value: $draft.gearTolerancePercent)
             if !draft.gearRatios.isEmpty {
-                Button("Alle Gänge löschen", role: .destructive) {
+                Button(tr(.deleteGears), role: .destructive) {
                     draft.gearRatios = [:]
                 }
             }
         } header: {
-            Text("Gang-Erkennung")
+            Text(tr(.gearDetection))
         } footer: {
-            Text("Beim Fahren im konstanten Gang mit eingekuppeltem Motor übernehmen, am besten durch den Beifahrer. Danach „Sichern“. Leere Gänge werden nie angezeigt. Den Wert „Gang“ unter „Sichtbare Werte“ einschalten.")
+            Text(tr(.gearHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -188,72 +190,123 @@ struct VehicleProfileEditorView: View {
 
     private var temperatureLimitSection: some View {
         Section {
-            OptionalNumberRow("Warmfahren bis Öl", value: $draft.limits.warmUpOilTempC)
-            OptionalNumberRow("Öl Achtung", value: $draft.limits.oilTempCautionC)
-            OptionalNumberRow("Öl Kritisch", value: $draft.limits.oilTempCriticalC)
-            OptionalNumberRow("Wasser Achtung", value: $draft.limits.coolantTempCautionC)
-            OptionalNumberRow("Wasser Kritisch", value: $draft.limits.coolantTempCriticalC)
-            OptionalNumberRow("Getriebe Achtung", value: $draft.limits.transmissionTempCautionC)
-            OptionalNumberRow("Getriebe Kritisch", value: $draft.limits.transmissionTempCriticalC)
-            OptionalNumberRow("Ansaugluft Achtung", value: $draft.limits.intakeTempCautionC)
-            OptionalNumberRow("Ansaugluft Kritisch", value: $draft.limits.intakeTempCriticalC)
+            OptionalNumberRow(tr(.warmUpUntil), value: $draft.limits.warmUpOilTempC)
+            OptionalNumberRow(tr(.oilCaution), value: $draft.limits.oilTempCautionC)
+            OptionalNumberRow(tr(.oilCritical), value: $draft.limits.oilTempCriticalC)
+            OptionalNumberRow(tr(.waterCaution), value: $draft.limits.coolantTempCautionC)
+            OptionalNumberRow(tr(.waterCritical), value: $draft.limits.coolantTempCriticalC)
+            OptionalNumberRow(tr(.transCaution), value: $draft.limits.transmissionTempCautionC)
+            OptionalNumberRow(tr(.transCritical), value: $draft.limits.transmissionTempCriticalC)
+            OptionalNumberRow(tr(.intakeCaution), value: $draft.limits.intakeTempCautionC)
+            OptionalNumberRow(tr(.intakeCritical), value: $draft.limits.intakeTempCriticalC)
         } header: {
-            Text("Warnschwellen Temperatur (°C)")
+            Text(tr(.temperatureThresholds))
         } footer: {
-            Text("Ein leeres Feld bedeutet: keine Warnung.")
+            Text(tr(.emptyMeansOff))
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private var otherLimitSection: some View {
-        Section("Weitere Warnschwellen") {
-            OptionalNumberRow("Ladedruck (bar)", value: $draft.limits.boostWarningBar)
-            OptionalNumberRow("Drehzahl (U/min)", value: $draft.limits.rpmWarningRpm)
-            Toggle("Öldruck-Warnung aktiv", isOn: $draft.limits.oilPressureWarningEnabled)
+        Section(tr(.otherThresholds)) {
+            OptionalNumberRow(tr(.boostBar), value: $draft.limits.boostWarningBar)
+            OptionalNumberRow(tr(.rpmLimit), value: $draft.limits.rpmWarningRpm)
+            Toggle(tr(.oilPressureEnabled), isOn: $draft.limits.oilPressureWarningEnabled)
                 .tint(accent)
-            OptionalNumberRow("Öldruck mindestens (bar)", value: $draft.limits.oilPressureWarningLowBar)
-            OptionalNumberRow("Spannung min, Motor läuft (V)", value: $draft.limits.voltageLowRunningV)
-            OptionalNumberRow("Spannung min, Leerlauf (V)", value: $draft.limits.voltageLowIdleV)
-            OptionalNumberRow("Spannung max (V)", value: $draft.limits.voltageHighV)
+            OptionalNumberRow(tr(.oilPressureLow), value: $draft.limits.oilPressureWarningLowBar)
+            OptionalNumberRow(tr(.voltageRunning), value: $draft.limits.voltageLowRunningV)
+            OptionalNumberRow(tr(.voltageIdle), value: $draft.limits.voltageLowIdleV)
+            OptionalNumberRow(tr(.voltageMax), value: $draft.limits.voltageHighV)
         }
         .listRowBackground(Theme.Colors.card)
     }
 
-    // MARK: OBD2 und Sonder-PIDs
+    // MARK: Akzentfarbe
 
-    private var obdSection: some View {
+    private var accentSection: some View {
         Section {
-            NumberRow("Umgebungsdruck-Fallback (bar)", value: $draft.ambientPressureFallbackBar)
-            Toggle("Lade-Sonder-PID bevorzugen", isOn: $draft.preferCustomBoostPID)
-                .tint(accent)
-            ForEach(draft.customPIDs) { definition in
-                NavigationLink {
-                    CustomPIDEditorView(definition: pidBinding(definition.id))
-                } label: {
-                    pidLabel(definition)
+            Toggle(
+                tr(.ownAccent),
+                isOn: Binding(
+                    get: { draft.useCustomAccent },
+                    set: { isOn in
+                        withAnimation(.easeInOut(duration: 0.25)) { draft.useCustomAccent = isOn }
+                        // Start mit der globalen Farbe, damit sich nichts überraschend ändert.
+                        if isOn, draft.accentThemeOverride == nil {
+                            draft.accentThemeOverride = manager.sharedConfig.accentTheme
+                            draft.customAccentHexOverride = manager.sharedConfig.customAccentHex
+                        }
+                    }
+                )
+            )
+            .tint(accent)
+            if draft.useCustomAccent {
+                AccentColorEditor(
+                    theme: draft.accentThemeOverride ?? manager.sharedConfig.accentTheme,
+                    customHex: draft.customAccentHexOverride ?? manager.sharedConfig.customAccentHex,
+                    selectPreset: { draft.accentThemeOverride = $0 },
+                    selectCustom: { hex in
+                        draft.customAccentHexOverride = hex
+                        draft.accentThemeOverride = .custom
+                    }
+                )
+            }
+        } header: {
+            Text(tr(.accentColor))
+        } footer: {
+            Text(tr(.ownAccentHint))
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    // MARK: Experte / Tuner: OBD2 und Sonder-PIDs
+
+    /// Anfangs eingeklappt. Header (`ATSH`/`ATCRA`) und Formel-Tester liegen in den
+    /// einzelnen Sonder-PIDs.
+    private var expertSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $isExpertOpen.animation(.easeInOut(duration: 0.25))) {
+                NumberRow(tr(.ambientFallbackBar), value: $draft.ambientPressureFallbackBar)
+                Toggle(tr(.preferBoostPID), isOn: $draft.preferCustomBoostPID)
+                    .tint(accent)
+                ForEach(draft.customPIDs) { definition in
+                    NavigationLink {
+                        CustomPIDEditorView(definition: pidBinding(definition.id))
+                    } label: {
+                        pidLabel(definition)
+                    }
+                    .swipeActions {
+                        Button(tr(.delete), role: .destructive) {
+                            draft.customPIDs.removeAll { $0.id == definition.id }
+                        }
+                    }
                 }
-                .swipeActions {
-                    Button("Löschen", role: .destructive) {
-                        draft.customPIDs.removeAll { $0.id == definition.id }
+                Button {
+                    draft.customPIDs.append(CustomPIDDefinition())
+                } label: {
+                    Label(tr(.addPID), systemImage: "plus")
+                }
+                Text(tr(.pidHint))
+                    .dashFont(12)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            } label: {
+                HStack {
+                    Label(tr(.expert), systemImage: "wrench.adjustable")
+                    Spacer()
+                    if !draft.customPIDs.isEmpty {
+                        Text("\(draft.customPIDs.count) PID")
+                            .dashFont(12)
+                            .foregroundStyle(Theme.Colors.textSecondary)
                     }
                 }
             }
-            Button {
-                draft.customPIDs.append(CustomPIDDefinition())
-            } label: {
-                Label("Sonder-PID hinzufügen", systemImage: "plus")
-            }
-        } header: {
-            Text("OBD2 & Sonder-PIDs")
-        } footer: {
-            Text("Trage nur Adressen ein, die für genau dein Steuergerät bestätigt sind. Änderungen erst mit „Sichern“ übernehmen.")
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private func pidLabel(_ definition: CustomPIDDefinition) -> some View {
         let error = definition.validationError
-        let state = definition.isEnabled ? "" : " · aus"
+        let state = definition.isEnabled ? "" : " · \(tr(.off))"
         let summary = "\(definition.targetMetric.title) · \(definition.normalizedCommand)\(state)"
         let color = error == nil ? Theme.Colors.textSecondary : Theme.Colors.statusCaution
 
@@ -288,7 +341,7 @@ struct VehicleProfileEditorView: View {
     private var layoutSection: some View {
         Section {
             Toggle(
-                "Eigenes Layout für dieses Auto verwenden",
+                tr(.useOwnLayout),
                 isOn: Binding(
                     get: { draft.usesOwnLayout },
                     set: { isOn in
@@ -301,7 +354,7 @@ struct VehicleProfileEditorView: View {
             )
             .tint(accent)
             if draft.usesOwnLayout {
-                Picker("Instrument 1", selection: Binding(
+                Picker(tr(.instrument(1)), selection: Binding(
                     get: { layoutConfig.slot1 },
                     set: { metric in changeLayout { $0.setSlot1(metric) } }
                 )) {
@@ -310,7 +363,7 @@ struct VehicleProfileEditorView: View {
                     }
                 }
                 if let second = layoutConfig.slot2 {
-                    Picker("Instrument 2", selection: Binding(
+                    Picker(tr(.instrument(2)), selection: Binding(
                         get: { second },
                         set: { metric in changeLayout { $0.setSlot2(metric) } }
                     )) {
@@ -342,7 +395,7 @@ struct VehicleProfileEditorView: View {
     }
 
     private var layoutValueSection: some View {
-        Section("Sichtbare Werte & Reihenfolge") {
+        Section(tr(.visibleValuesOrder)) {
             ForEach(layoutConfig.metricOrder) { metric in
                 layoutRow(metric)
             }
@@ -365,7 +418,7 @@ struct VehicleProfileEditorView: View {
                     .frame(width: 30, height: 34)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("\(metric.title) nach oben")
+            .accessibilityLabel(tr(.moveUp(metric.title)))
 
             Button {
                 changeLayout { $0.move(metric, by: 1) }
@@ -374,12 +427,12 @@ struct VehicleProfileEditorView: View {
                     .frame(width: 30, height: 34)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("\(metric.title) nach unten")
+            .accessibilityLabel(tr(.moveDown(metric.title)))
         }
     }
 
     private var carPlaySection: some View {
-        Section("CarPlay-Kachel (2 bis 4 Werte)") {
+        Section(tr(.carPlayChoice)) {
             ForEach(layoutConfig.metricOrder.filter { !TelemetryMetric.addedInPhase6.contains($0) }) { metric in
                 carPlayRow(metric)
             }
@@ -411,26 +464,26 @@ struct VehicleProfileEditorView: View {
                 item: manager.profileStore.exportData(of: draft),
                 preview: SharePreview(draft.name)
             ) {
-                Label("Dieses Profil exportieren", systemImage: "square.and.arrow.up")
+                Label(tr(.exportProfile), systemImage: "square.and.arrow.up")
             }
-            Button("Duplizieren") {
+            Button(tr(.duplicate)) {
                 manager.profileStore.duplicate(draft.id)
                 dismiss()
             }
             if manager.profileStore.profiles.count > 1 {
-                Button("Profil löschen", role: .destructive) {
+                Button(tr(.deleteProfile), role: .destructive) {
                     isConfirmingDeletion = true
                 }
                 .confirmationDialog(
-                    "Profil löschen?",
+                    tr(.deleteProfileQuestion),
                     isPresented: $isConfirmingDeletion,
                     titleVisibility: .visible
                 ) {
-                    Button("Löschen", role: .destructive) {
+                    Button(tr(.delete), role: .destructive) {
                         manager.profileStore.delete(draft.id)
                         dismiss()
                     }
-                    Button("Abbrechen", role: .cancel) {}
+                    Button(tr(.cancel), role: .cancel) {}
                 }
             }
         }
@@ -455,25 +508,25 @@ private struct CustomPIDEditorView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Sonder-PID")
+        .navigationTitle(tr(.customPID))
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private var querySection: some View {
         Section {
             TextField("Name", text: $definition.name)
-            Picker("Zielwert", selection: $definition.targetMetric) {
+            Picker(tr(.targetValue), selection: $definition.targetMetric) {
                 ForEach(TelemetryMetric.allCases.filter { $0 != .gear }) { metric in
                     Text(metric.title).tag(metric)
                 }
             }
-            Toggle("Aktiv", isOn: $definition.isEnabled)
-            hexField("Befehl, z. B. 22 xx xx", text: $definition.command)
+            Toggle(tr(.activeMarker), isOn: $definition.isEnabled)
+            hexField(tr(.commandField), text: $definition.command)
             if definition.targetMetric == .boost {
-                Toggle("Formel liefert Absolutdruck", isOn: $definition.isAbsolutePressure)
+                Toggle(tr(.absolutePressure), isOn: $definition.isAbsolutePressure)
             }
         } header: {
-            Text("Abfrage")
+            Text(tr(.request))
         } footer: {
             if let error = definition.validationError {
                 Text(error)
@@ -485,43 +538,43 @@ private struct CustomPIDEditorView: View {
 
     private var headerSection: some View {
         Section {
-            hexField("CAN-Header, z. B. 7E1", text: optionalText(\.canHeader))
-            hexField("Antwort-Header, z. B. 7E9", text: optionalText(\.responseHeader))
-            NumberRow("Abfrage alle (Sekunden)", value: $definition.pollingIntervalSeconds)
+            hexField(tr(.canHeaderField), text: optionalText(\.canHeader))
+            hexField(tr(.responseHeaderField), text: optionalText(\.responseHeader))
+            NumberRow(tr(.interval), value: $definition.pollingIntervalSeconds)
         } header: {
-            Text("Steuergerät (optional)")
+            Text(tr(.ecuOptional))
         } footer: {
-            Text("7E0 ist üblicherweise der Motor, 7E1 das Getriebe. Ohne Header wird normal abgefragt.")
+            Text(tr(.headerHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private var formulaSection: some View {
         Section {
-            hexField("Formel, z. B. (A*256+B)/10-40", text: $definition.formula)
-            Picker("Datenbytes mindestens", selection: byteCount) {
-                Text("egal").tag(0)
+            hexField(tr(.formulaField), text: $definition.formula)
+            Picker(tr(.minimumBytes), selection: byteCount) {
+                Text(tr(.anyCount)).tag(0)
                 ForEach(1...8, id: \.self) { count in
                     Text("\(count)").tag(count)
                 }
             }
-            TextField("Notiz zur Umrechnung", text: $definition.unitConversionNote, axis: .vertical)
+            TextField(tr(.conversionNote), text: $definition.unitConversionNote, axis: .vertical)
         } header: {
-            Text("Formel")
+            Text(tr(.formula))
         } footer: {
-            Text("Erlaubt sind A, B, C, D, Zahlen, + - * / und Klammern. Das Ergebnis muss in bar, °C, U/min, km/h, % oder V sein.")
+            Text(tr(.formulaHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private var testSection: some View {
         Section {
-            hexField("Beispiel-Bytes, z. B. 0A 28", text: $sampleHex)
-            LabeledContent("Ergebnis", value: testResult)
+            hexField(tr(.sampleBytes), text: $sampleHex)
+            LabeledContent(tr(.result), value: testResult)
         } header: {
-            Text("Live-Formel-Tester")
+            Text(tr(.formulaTester))
         } footer: {
-            Text("Gib nur die Datenbytes hinter Modus und PID ein. A ist das erste Byte.")
+            Text(tr(.sampleHint))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -529,16 +582,16 @@ private struct CustomPIDEditorView: View {
     private var testResult: String {
         let compact = sampleHex.filter { !$0.isWhitespace }
         guard !compact.isEmpty, let bytes = OBD2HexParser.bytes(fromHex: compact) else {
-            return "Ungültige Hex-Bytes"
+            return tr(.invalidHex)
         }
         if let expected = definition.expectedByteCount, bytes.count < expected {
-            return "Zu wenige Bytes"
+            return tr(.tooFewBytes)
         }
         switch FormulaEvaluator.evaluate(definition.formula, bytes: bytes) {
         case .success(let value):
             let target = definition.targetMetric
             let text = "\(TelemetryMetric.format(value, digits: 2)) \(target.unit)"
-            return definition.plausibleRange.contains(value) ? text : "\(text) (unplausibel)"
+            return definition.plausibleRange.contains(value) ? text : "\(text) (\(tr(.implausible)))"
         case .failure(let error):
             return error.message
         }
@@ -581,7 +634,7 @@ private struct OptionalNumberRow: View {
 
     var body: some View {
         LabeledContent(title) {
-            TextField("aus", text: $text)
+            TextField(tr(.offPlaceholder), text: $text)
                 .multilineTextAlignment(.trailing)
                 .keyboardType(.numbersAndPunctuation)
                 .autocorrectionDisabled()
@@ -612,7 +665,7 @@ private struct OptionalNumberRow: View {
 
     private nonisolated static func format(_ number: Double) -> String {
         number.formatted(
-            .number.precision(.fractionLength(0...3)).grouping(.never).locale(Locale(identifier: "de_DE"))
+            .number.precision(.fractionLength(0...3)).grouping(.never).locale(LanguageCenter.shared.language.locale)
         )
     }
 }

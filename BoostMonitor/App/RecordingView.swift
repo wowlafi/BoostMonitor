@@ -17,7 +17,7 @@ struct RecordingView: View {
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
-        .navigationTitle("Aufzeichnung")
+        .navigationTitle(tr(.recordingTitle))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { logger.reload() }
         .sheet(item: $viewedFile) { file in
@@ -31,19 +31,19 @@ struct RecordingView: View {
                 manager.toggleRecording()
             } label: {
                 Label(
-                    logger.isRecording ? "Aufzeichnung stoppen" : "Aufzeichnung starten",
+                    logger.isRecording ? tr(.stopRecording) : tr(.startRecording),
                     systemImage: logger.isRecording ? "stop.circle.fill" : "record.circle"
                 )
                 .foregroundStyle(logger.isRecording ? Theme.Colors.statusCritical : accent)
             }
             if logger.isRecording, let start = logger.startDate {
-                LabeledContent("Läuft seit") {
+                LabeledContent(tr(.runningFor)) {
                     Text(start, style: .timer)
                         .monospacedDigit()
                 }
-                LabeledContent("Zeilen", value: "\(logger.rowCount)")
+                LabeledContent(tr(.rows), value: "\(logger.rowCount)")
             }
-            Picker("CSV-Format", selection: $dialect) {
+            Picker(tr(.csvFormat), selection: $dialect) {
                 ForEach(CSVDialect.allCases) { option in
                     Text(option.title).tag(option)
                 }
@@ -54,7 +54,7 @@ struct RecordingView: View {
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
         } footer: {
-            Text("Eine Datei entsteht nur, wenn du die Aufnahme startest. Trennt die Verbindung, endet die Aufnahme. Nicht gelieferte Werte bleiben leer. Ein geändertes Format gilt ab der nächsten Aufnahme.")
+            Text(tr(.recordingFooter))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -63,13 +63,13 @@ struct RecordingView: View {
         Section {
             let files = logger.files.filter { $0.url.lastPathComponent != logger.activeURL?.lastPathComponent }
             if files.isEmpty {
-                Text("Noch keine Aufzeichnungen.")
+                Text(tr(.noRecordings))
                     .foregroundStyle(Theme.Colors.textSecondary)
             }
             ForEach(files) { file in
                 row(file)
                     .swipeActions {
-                        Button("Löschen", role: .destructive) {
+                        Button(tr(.delete), role: .destructive) {
                             logger.delete(file)
                         }
                     }
@@ -77,7 +77,7 @@ struct RecordingView: View {
         } header: {
             Text("Logs")
         } footer: {
-            Text("Antippen zeigt die Kurven. Zum Löschen nach links wischen.")
+            Text(tr(.logsFooter))
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -89,7 +89,7 @@ struct RecordingView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(file.date.formatted(
-                        .dateTime.day().month().year().hour().minute().locale(Locale(identifier: "de_DE"))
+                        .dateTime.day().month().year().hour().minute().locale(LanguageCenter.shared.language.locale)
                     ))
                     .foregroundStyle(Theme.Colors.textPrimary)
                     Text("\(file.profile) · \(durationText(file.duration)) · \(sizeText(file.size))")
@@ -101,13 +101,13 @@ struct RecordingView: View {
             }
             // Ohne eigenen Stil würde die ganze Zeile auch das Teilen auslösen.
             .buttonStyle(.borderless)
-            .accessibilityHint("Zeigt die Kurven an")
+            .accessibilityHint(tr(.showsCurves))
             ShareLink(item: file.url) {
                 Image(systemName: "square.and.arrow.up")
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel("Log teilen")
+            .accessibilityLabel(tr(.shareLog))
         }
     }
 

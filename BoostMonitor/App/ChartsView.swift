@@ -14,7 +14,7 @@ struct ChartsView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    Picker("Zeitfenster", selection: $windowSeconds) {
+                    Picker(tr(.timeWindow), selection: $windowSeconds) {
                         Text("30 s").tag(30)
                         Text("60 s").tag(60)
                         Text("5 min").tag(300)
@@ -28,7 +28,7 @@ struct ChartsView: View {
                 .padding(12)
             }
             .background(Theme.Colors.background)
-            .navigationTitle("Verlauf")
+            .navigationTitle(tr(.tabHistory))
             .navigationBarTitleDisplayMode(.inline)
         }
     }
@@ -83,8 +83,8 @@ struct ChartsView: View {
             window: window,
             currentText: currentText ?? "––",
             emptyText: samples.isEmpty
-                ? "Noch keine Daten – starte die Verbindung oder Simulation im Cockpit."
-                : "Dieses Fahrzeug liefert keinen Wert für \(metric.title).",
+                ? tr(.chartNoData)
+                : tr(.chartUnsupported(metric.title)),
             warningValue: warningValue(for: metric).map { settings.converted($0, for: metric) },
             baseRange: scale.minimum...scale.maximum,
             color: color(for: metric),
@@ -269,7 +269,7 @@ private struct HistoryChart: View {
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         Text(number.formatted(
-                            .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "de_DE"))
+                            .number.precision(.fractionLength(0...1)).locale(LanguageCenter.shared.language.locale)
                         ))
                         .font(typography.font(10))
                     }
@@ -282,8 +282,8 @@ private struct HistoryChart: View {
     private func series(lowerBound: Double) -> some ChartContent {
         ForEach(shownPoints) { point in
             AreaMark(
-                x: .value("Zeit", point.x),
-                yStart: .value("Basis", lowerBound),
+                x: .value(tr(.time), point.x),
+                yStart: .value(tr(.baseline), lowerBound),
                 yEnd: .value(title, point.y)
             )
             .foregroundStyle(LinearGradient(
@@ -293,7 +293,7 @@ private struct HistoryChart: View {
             ))
 
             LineMark(
-                x: .value("Zeit", point.x),
+                x: .value(tr(.time), point.x),
                 y: .value(title, point.y)
             )
             .foregroundStyle(color)
@@ -304,11 +304,11 @@ private struct HistoryChart: View {
     @ChartContentBuilder
     private var warningLine: some ChartContent {
         if let warningValue {
-            RuleMark(y: .value("Warnschwelle", warningValue))
+            RuleMark(y: .value(tr(.threshold), warningValue))
                 .foregroundStyle(Theme.Colors.statusCritical)
                 .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
                 .annotation(position: .bottom, alignment: .leading) {
-                    Text("Warnschwelle")
+                    Text(tr(.threshold))
                         .font(typography.font(10))
                         .foregroundStyle(Theme.Colors.statusCritical)
                 }
@@ -317,7 +317,7 @@ private struct HistoryChart: View {
 
     @ChartContentBuilder
     private func crosshair(_ point: SeriesPoint) -> some ChartContent {
-        RuleMark(x: .value("Auswahl", point.x))
+        RuleMark(x: .value(tr(.selection), point.x))
             .foregroundStyle(Theme.Colors.textSecondary)
             .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             .annotation(
@@ -330,7 +330,7 @@ private struct HistoryChart: View {
                     color: color
                 )
             }
-        PointMark(x: .value("Zeit", point.x), y: .value(title, point.y))
+        PointMark(x: .value(tr(.time), point.x), y: .value(title, point.y))
             .foregroundStyle(Theme.Colors.textPrimary)
     }
 }

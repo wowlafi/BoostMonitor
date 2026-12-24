@@ -15,14 +15,14 @@ enum FormulaError: Error, Equatable, Sendable {
 
     var message: String {
         switch self {
-        case .empty: return "Die Formel ist leer."
-        case .tooLong: return "Die Formel ist zu lang."
-        case .tooDeep: return "Die Formel ist zu tief verschachtelt."
-        case .unexpectedCharacter(let text): return "Unerwartetes Zeichen „\(text)“."
-        case .unexpectedEnd: return "Die Formel ist unvollständig."
-        case .missingByte(let name): return "Byte \(name) ist in der Antwort nicht vorhanden."
-        case .divisionByZero: return "Division durch 0."
-        case .notFinite: return "Das Ergebnis ist keine gültige Zahl."
+        case .empty: return tr(.formulaEmpty)
+        case .tooLong: return tr(.formulaTooLong)
+        case .tooDeep: return tr(.formulaTooDeep)
+        case .unexpectedCharacter(let text): return tr(.formulaCharacter(text))
+        case .unexpectedEnd: return tr(.formulaEnd)
+        case .missingByte(let name): return tr(.formulaByte(name))
+        case .divisionByZero: return tr(.formulaDivision)
+        case .notFinite: return tr(.formulaNotFinite)
         }
     }
 }

@@ -359,11 +359,12 @@ struct MonitorStatus: Equatable, Sendable {
 
 /// Ein vom Fahrzeug unterstützter Readiness-Monitor.
 struct ReadinessMonitor: Equatable, Identifiable, Sendable {
-    let name: String
+    let title: L10n
     /// `false` = Prüfung noch offen.
     let isReady: Bool
 
-    var id: String { name }
+    var name: String { title.text }
+    var id: String { title.de }
 }
 
 extension OBD2HexParser {
@@ -383,19 +384,19 @@ extension OBD2HexParser {
     /// wenn ihn jedes Steuergerät, das ihn unterstützt, als abgeschlossen meldet.
     static func readiness(in payloads: [[UInt8]]) -> [ReadinessMonitor] {
         // `nil` = Bit reserviert.
-        let spark: [String?] = [
-            "Katalysator", "Katalysator-Heizung", "Tankentlüftung (EVAP)", "Sekundärluft",
-            "Klimakältemittel / Partikelfilter", "Lambdasonde", "Lambdasonden-Heizung", "AGR / Ventiltrieb"
+        let spark: [L10n?] = [
+            .monitorCatalyst, .monitorCatalystHeater, .monitorEvap, .monitorSecondaryAir,
+            .monitorACFilter, .monitorOxygenSensor, .monitorOxygenHeater, .monitorEGR
         ]
-        let diesel: [String?] = [
-            "NMHC-Katalysator", "NOx-Nachbehandlung (SCR)", nil, "Ladedruckregelung",
-            nil, "Abgassensoren", "Partikelfilter", "AGR / Ventiltrieb"
+        let diesel: [L10n?] = [
+            .monitorNMHC, .monitorNOx, nil, .monitorBoost,
+            nil, .monitorExhaustSensors, .monitorParticulate, .monitorEGR
         ]
-        let continuous = ["Zündaussetzer", "Kraftstoffsystem", "Komponenten"]
+        let continuous: [L10n] = [.monitorMisfire, .monitorFuelSystem, .monitorComponents]
 
-        var order: [String] = []
-        var ready: [String: Bool] = [:]
-        func record(_ name: String, _ isReady: Bool) {
+        var order: [L10n] = []
+        var ready: [L10n: Bool] = [:]
+        func record(_ name: L10n, _ isReady: Bool) {
             if let previous = ready[name] {
                 ready[name] = previous && isReady
             } else {
@@ -418,7 +419,7 @@ extension OBD2HexParser {
                 }
             }
         }
-        return order.map { ReadinessMonitor(name: $0, isReady: ready[$0] ?? false) }
+        return order.map { ReadinessMonitor(title: $0, isReady: ready[$0] ?? false) }
     }
 
     /// Kilometerstand aus PID 0121 oder 0131: 256 × A + B.
@@ -501,10 +502,10 @@ struct ECUReport: Identifiable, Equatable, Sendable {
 
     var name: String {
         switch header {
-        case "": return "OBD2-Gesamtabfrage"
-        case "7E8", "18DAF110": return "Motor (ECM)"
-        case "7E9", "18DAF111", "18DAF118": return "Getriebe (TCM)"
-        default: return "Weiteres Steuergerät"
+        case "": return tr(.ecuAll)
+        case "7E8", "18DAF110": return tr(.ecuEngine)
+        case "7E9", "18DAF111", "18DAF118": return tr(.ecuTransmission)
+        default: return tr(.ecuOther)
         }
     }
 }

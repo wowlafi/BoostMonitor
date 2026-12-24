@@ -31,8 +31,8 @@ enum VehicleProfileImportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .tooLarge: return "Die Datei ist zu groß für eine Profil-Datei."
-        case .noProfiles: return "Die Datei enthält keine gültigen Fahrzeug-Profile."
+        case .tooLarge: return tr(.importTooLarge)
+        case .noProfiles: return tr(.importNoProfiles)
         }
     }
 }
@@ -129,7 +129,7 @@ final class VehicleProfileStore {
     func duplicate(_ id: UUID) {
         guard var copy = profiles.first(where: { $0.id == id }) else { return }
         copy.id = UUID()
-        copy.name += " Kopie"
+        copy.name += " " + tr(.copySuffix)
         copy.linkedVIN = nil
         append(copy)
     }
@@ -164,7 +164,7 @@ final class VehicleProfileStore {
     }
 
     func exportAll() -> VehicleProfileExport {
-        export(profiles, name: "Alle Fahrzeuge")
+        export(profiles, name: tr(.allVehicles))
     }
 
     private func export(_ selection: [VehicleProfile], name: String) -> VehicleProfileExport {

@@ -39,12 +39,14 @@ struct DashboardView: View {
         .overlay(alignment: .top) { notice }
         .overlay(alignment: .top) { dimmerPanel }
         .animation(.easeInOut(duration: 0.25), value: manager.profileNotice)
+        .animation(.easeInOut(duration: 0.3), value: bannerCriticalMetrics)
+        .animation(.easeInOut(duration: 0.3), value: manager.warning.level)
         .sheet(isPresented: $isShowingRecording) {
             NavigationStack {
                 RecordingView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Fertig") { isShowingRecording = false }
+                            Button(tr(.done)) { isShowingRecording = false }
                         }
                     }
             }
@@ -81,7 +83,7 @@ struct DashboardView: View {
             .background(Theme.Colors.card, in: Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Aufzeichnungen")
+        .accessibilityLabel(tr(.recordings))
     }
 
     // MARK: Nacht-Dimmer und Tastensperre
@@ -105,8 +107,8 @@ struct DashboardView: View {
                 manager.config.nightDimLevel = 1
                 isShowingDimmer = false
             }
-            .onTapGesture { isShowingDimmer.toggle() }
-            .accessibilityLabel("Nacht-Dimmer")
+            .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { isShowingDimmer.toggle() } }
+            .accessibilityLabel(tr(.nightDimmer))
             .accessibilityAddTraits(.isButton)
     }
 
@@ -116,7 +118,7 @@ struct DashboardView: View {
             HStack(spacing: 10) {
                 Image(systemName: "sun.min")
                 Slider(value: dimLevel, in: DashboardConfig.nightDimRange, step: 0.05) {
-                    Text("Helligkeit")
+                    Text(tr(.brightness))
                 }
                 Text("\(Int((config.nightDimLevel * 100).rounded())) %")
                     .monospacedDigit()
@@ -132,7 +134,7 @@ struct DashboardView: View {
                         .frame(width: 30, height: 34)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Regler schließen")
+                .accessibilityLabel(tr(.closeSlider))
             }
             .dashFont(13)
             .padding(10)
@@ -150,13 +152,19 @@ struct DashboardView: View {
             .background(isLocked ? accent : Theme.Colors.card, in: Capsule())
             .contentShape(Capsule())
             // Entsperren nur bewusst: Doppeltipp oder gedrückt halten.
-            .onTapGesture(count: 2) { isLockRequested = false }
+            .onTapGesture(count: 2) { unlock() }
             .onTapGesture {
                 if !isLocked { isLockRequested = true }
             }
-            .onLongPressGesture(minimumDuration: 0.6) { isLockRequested = false }
-            .accessibilityLabel(isLocked ? "Tastensperre aufheben" : "Tasten sperren")
+            .onLongPressGesture(minimumDuration: 0.6) { unlock() }
+            .accessibilityLabel(isLocked ? tr(.unlockKeys) : tr(.lockKeys))
             .accessibilityAddTraits(.isButton)
+    }
+
+    private func unlock() {
+        guard isLockRequested else { return }
+        isLockRequested = false
+        Haptics.play(.success)
     }
 
     // MARK: Fahrzeug-Profil
@@ -209,7 +217,7 @@ struct DashboardView: View {
             .background(Theme.Colors.card, in: Capsule())
             .overlay(Capsule().strokeBorder(accent.opacity(0.6), lineWidth: 1))
         }
-        .accessibilityLabel("\(manager.connectionTitle), Fahrzeug-Profil \(manager.profile.name)")
+        .accessibilityLabel("\(manager.connectionTitle), \(tr(.vehicleProfile)) \(manager.profile.name)")
     }
 
     private var statusDotColor: Color {
@@ -233,7 +241,7 @@ struct DashboardView: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(manager.isLiveActivityActive ? "Live Activity beenden" : "Live Activity starten")
+        .accessibilityLabel(manager.isLiveActivityActive ? tr(.stopActivity) : tr(.startActivity))
     }
 
     // MARK: Nicht verbunden
@@ -252,18 +260,18 @@ struct DashboardView: View {
             Image(systemName: "car.side")
                 .dashFont(40)
                 .foregroundStyle(accent)
-            Text(manager.isRunning ? manager.connectionTitle : "Nicht verbunden")
+            Text(manager.isRunning ? manager.connectionTitle : tr(.notConnected))
                 .dashFont(20, .value)
                 .foregroundStyle(Theme.Colors.textPrimary)
                 .multilineTextAlignment(.center)
-            Text("Verbinde deinen OBD2-Adapter oder probiere alles mit der Simulation aus.")
+            Text(tr(.disconnectedHint))
                 .dashFont(13)
                 .foregroundStyle(Theme.Colors.textSecondary)
                 .multilineTextAlignment(.center)
             Button {
                 isShowingAdapterSheet = true
             } label: {
-                Label("Adapter verbinden", systemImage: "antenna.radiowaves.left.and.right")
+                Label(tr(.connectAdapter), systemImage: "antenna.radiowaves.left.and.right")
                     .dashFont(16, .value)
                     .foregroundStyle(config.onAccentColor)
                     .frame(maxWidth: .infinity, minHeight: 46)
@@ -274,7 +282,7 @@ struct DashboardView: View {
                 manager.dataSourceMode = .simulation
                 manager.startSimulation()
             } label: {
-                Label("Simulation starten", systemImage: "play.fill")
+                Label(tr(.startSimulation), systemImage: "play.fill")
                     .dashFont(16, .value)
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .frame(maxWidth: .infinity, minHeight: 46)
@@ -282,7 +290,7 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
             if manager.isRunning {
-                Button("Verbindungsversuch abbrechen") {
+                Button(tr(.cancelConnect)) {
                     manager.disconnectAdapter()
                 }
                 .dashFont(13)
@@ -622,10 +630,11 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
                 .background(manager.warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
         if manager.dataSourceMode == .obd2, manager.liveData != nil,
            manager.adapterState.isBoostAtSensorLimit {
-            Label("Drucksensor am Limit (255 kPa) – echter Ladedruck kann höher sein", systemImage: "gauge.with.needle")
+            Label(tr(.sensorLimit), systemImage: "gauge.with.needle")
                 .dashFont(13)
                 .foregroundStyle(Theme.Colors.statusCaution)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -655,36 +664,70 @@ struct DashboardView: View {
         return TelemetryMetric.allCases.filter { manager.criticalMetrics.contains($0) || audible.contains($0) }
     }
 
+    /// Hebt sich auch vom roten Design klar ab: dunkles Alarm-Rot, weißer Rahmen,
+    /// gelbes Warndreieck und ein sanft pulsierendes Leuchten.
     private var criticalBanner: some View {
         let open = manager.alerts.unacknowledgedCriticalMetrics.count
         let names = bannerCriticalMetrics.map(\.title).joined(separator: " · ")
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let layout = isLandscape
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 10))
 
-        return HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.octagon.fill")
-            Text("Kritisch: \(names)")
-                .lineLimit(3)
-                .minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if open > 0 {
-                Button {
-                    manager.alerts.acknowledge()
-                } label: {
-                    Text(open > 1 ? "Ton quittieren (\(open))" : "Ton quittieren")
-                        .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .foregroundStyle(Theme.Colors.textPrimary)
-                        .background(Color.black, in: Capsule())
+        return layout {
+            HStack(spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .dashFont(isLandscape ? 26 : 36, .value)
+                    .foregroundStyle(Theme.Colors.statusCaution)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(tr(.levelCritical).uppercased())
+                        .dashFont(20, .value)
+                    Text(names)
+                        .dashFont(15, .value)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.7)
                 }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .combine)
+
+            if open > 0 {
+                muteButton(open: open)
             }
         }
-        .dashFont(16, .value)
-        .foregroundStyle(.black)
+        .foregroundStyle(.white)
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, minHeight: 40)
-        .background(Theme.Colors.statusCritical, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, isLandscape ? 6 : 10)
+        .frame(maxWidth: .infinity)
+        .background {
+            shape
+                .fill(Theme.Colors.alarmBackground)
+                .modifier(AlarmPulse())
+        }
+        .overlay(shape.strokeBorder(Color.white, lineWidth: 3))
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// Groß und kontrastreich: Fläche und Schrift richten sich nach der Alarmfarbe.
+    private func muteButton(open: Int) -> some View {
+        let prefersBlack = Theme.Colors.alarmHex.prefersBlackText
+        let fill: Color = prefersBlack ? .black : .white
+        let text: Color = prefersBlack ? .white : .black
+
+        return Button {
+            manager.alerts.acknowledge()
+        } label: {
+            Label(open > 1 ? tr(.muteAlarms(open)) : tr(.muteAlarm), systemImage: "speaker.slash.fill")
+                .dashFont(17, .value)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: isLandscape ? nil : .infinity, minHeight: isLandscape ? 44 : 52)
+                .foregroundStyle(text)
+                .background(fill, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: Steuerung
@@ -692,7 +735,7 @@ struct DashboardView: View {
     private func controls(compact: Bool) -> some View {
         HStack(spacing: 8) {
             ControlButton(
-                title: manager.isRunning ? "Stopp" : (manager.dataSourceMode == .simulation ? "Simulation" : "Verbinden"),
+                title: manager.isRunning ? tr(.stop) : (manager.dataSourceMode == .simulation ? "Simulation" : tr(.connect)),
                 systemImage: manager.isRunning ? "stop.fill" : "play.fill",
                 isActive: manager.isRunning,
                 accent: accent,
@@ -702,7 +745,7 @@ struct DashboardView: View {
                 manager.toggleDataSource()
             }
             ControlButton(
-                title: "Peaks Reset",
+                title: tr(.peaksReset),
                 systemImage: "arrow.counterclockwise",
                 isActive: false,
                 accent: accent,
@@ -714,7 +757,7 @@ struct DashboardView: View {
             .disabled(manager.peaks.isEmpty)
             .opacity(manager.peaks.isEmpty ? 0.4 : 1)
             ControlButton(
-                title: manager.logger.isRecording ? "Stopp Log" : "Aufnahme",
+                title: manager.logger.isRecording ? tr(.stopLog) : tr(.record),
                 systemImage: manager.logger.isRecording ? "stop.circle.fill" : "record.circle",
                 isActive: manager.logger.isRecording,
                 accent: Theme.Colors.statusCritical,
@@ -742,20 +785,20 @@ private struct AdapterConnectSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(state.bluetoothProblem ?? state.phase.title)
+                    Text(state.bluetoothProblem?.text ?? state.phase.title)
                     if let errorMessage = manager.errorMessage {
                         Text(errorMessage)
                             .foregroundStyle(Theme.Colors.statusCritical)
                     }
-                    Button(state.isScanning ? "Suche stoppen" : "Nach Adaptern suchen") {
+                    Button(state.isScanning ? tr(.stopScan) : tr(.scan)) {
                         manager.toggleAdapterScan()
                     }
                 }
                 .listRowBackground(Theme.Colors.card)
 
-                Section("Gefundene Geräte") {
+                Section(tr(.foundDevices)) {
                     if state.devices.isEmpty {
-                        Text(state.isScanning ? "Suche läuft …" : "Noch keine Geräte gefunden.")
+                        Text(state.isScanning ? tr(.scanning) : tr(.noDevices))
                             .foregroundStyle(Theme.Colors.textSecondary)
                     }
                     ForEach(sorted(state.devices)) { device in
@@ -767,12 +810,12 @@ private struct AdapterConnectSheet: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(device.name)
                                         .foregroundStyle(Theme.Colors.textPrimary)
-                                    Text(device.isCompatible ? "OBD2-kompatibel" : "Anderes Bluetooth-Gerät")
+                                    Text(device.isCompatible ? tr(.obdCompatible) : tr(.otherDevice))
                                         .dashFont(12)
                                         .foregroundStyle(Theme.Colors.textSecondary)
                                 }
                                 Spacer()
-                                Text(isActive ? "Verbinde …" : "Verbinden")
+                                Text(isActive ? tr(.connecting) : tr(.connect))
                                     .dashFont(13)
                                     .foregroundStyle(manager.config.accentColor)
                             }
@@ -785,11 +828,11 @@ private struct AdapterConnectSheet: View {
             .dashFont(16)
             .scrollContentBackground(.hidden)
             .background(Theme.Colors.background)
-            .navigationTitle("Adapter verbinden")
+            .navigationTitle(tr(.connectAdapter))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fertig") { dismiss() }
+                    Button(tr(.done)) { dismiss() }
                 }
             }
         }
@@ -886,10 +929,10 @@ private struct WarmUpBadge: View {
 
     private var text: String {
         guard let oilTemperature else {
-            return hasLiveData ? "Öltemperatur n/a" : "Keine Daten"
+            return hasLiveData ? "\(TelemetryMetric.oilTemp.title) n/a" : tr(.noData)
         }
         let formatted = settings.formatted(oilTemperature, for: .oilTemp)
-        return isWarm ? "Frei – Öl \(formatted)" : "Warmfahren – Öl \(formatted)"
+        return isWarm ? tr(.readyOil(formatted)) : tr(.warmingOil(formatted))
     }
 
     private var symbolName: String {
@@ -957,5 +1000,28 @@ private struct PeakResetModifier: ViewModifier {
             .onTapGesture(count: 2) {
                 if isEnabled { action() }
             }
+    }
+}
+
+// MARK: - Alarm-Leuchten
+
+/// Sanftes Pulsieren hinter dem kritischen Warnbanner. Mit „Bewegung reduzieren“
+/// leuchtet es ruhig.
+private struct AlarmPulse: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content.shadow(color: Theme.Colors.statusCritical.opacity(0.7), radius: 9)
+        } else {
+            content.phaseAnimator([false, true]) { view, isBright in
+                view.shadow(
+                    color: Theme.Colors.statusCritical.opacity(isBright ? 1 : 0.25),
+                    radius: isBright ? 16 : 4
+                )
+            } animation: { _ in
+                .easeInOut(duration: 0.8)
+            }
+        }
     }
 }

@@ -118,9 +118,9 @@ enum CSVLogError: Error, Sendable {
 
     var message: String {
         switch self {
-        case .unreadable: return "Die Datei konnte nicht gelesen werden."
-        case .empty: return "Die Datei enthält keine Messzeilen."
-        case .noValues: return "Die Datei enthält keine lesbaren Zahlenwerte."
+        case .unreadable: return tr(.csvUnreadable)
+        case .empty: return tr(.csvEmpty)
+        case .noValues: return tr(.csvNoValues)
         }
     }
 }
