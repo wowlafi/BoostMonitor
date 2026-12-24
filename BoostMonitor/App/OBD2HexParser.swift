@@ -473,6 +473,171 @@ extension OBD2HexParser {
     }
 }
 
+// MARK: - Antworten mit Steuergeräte-Kopf (ATH1)
+
+/// Eine vollständig zusammengesetzte Nachricht eines Steuergeräts.
+struct ECUMessage: Equatable, Sendable {
+    /// Antwort-Kopf, zum Beispiel "7E8" oder "18DAF110".
+    let header: String
+    /// Ab dem Antwort-Modus, ohne ISO-TP-Steuerbytes und Füllbytes.
+    let bytes: [UInt8]
+}
+
+struct HeaderedReply: Equatable, Sendable {
+    var messages: [ECUMessage] = []
+    /// Steuergeräte, deren mehrteilige Antwort nicht vollständig ankam.
+    var incompleteHeaders: Set<String> = []
+}
+
+/// Fehlercodes eines Steuergeräts. `nil` = keine verwertbare Antwort, nicht "kein Fehler".
+struct ECUReport: Identifiable, Equatable, Sendable {
+    /// Leer bei der Gesamtabfrage ohne Kopf.
+    let header: String
+    var storedCodes: [String]?
+    var pendingCodes: [String]?
+
+    var id: String { header }
+    var codeCount: Int { (storedCodes?.count ?? 0) + (pendingCodes?.count ?? 0) }
+
+    var name: String {
+        switch header {
+        case "": return "OBD2-Gesamtabfrage"
+        case "7E8", "18DAF110": return "Motor (ECM)"
+        case "7E9", "18DAF111", "18DAF118": return "Getriebe (TCM)"
+        default: return "Weiteres Steuergerät"
+        }
+    }
+}
+
+extension OBD2HexParser {
+    /// Liest Zeilen wie "7E8 06 41 01 …" oder "18DAF110 10 0E 43 …", mit und ohne
+    /// Leerzeichen, als Einzel- oder mehrteilige ISO-TP-Nachricht. Zeilen ohne
+    /// erkennbaren CAN-Kopf werden übergangen.
+    static func headeredReply(_ raw: String, command: String) -> HeaderedReply {
+        struct Pending {
+            let length: Int
+            var bytes: [UInt8]
+            var nextSequence: UInt8
+        }
+
+        var reply = HeaderedReply()
+        var pending: [String: Pending] = [:]
+
+        for line in cleanedLines(raw, command: command) {
+            guard let headerLength = canHeaderLength(of: line),
+                  let frame = bytes(fromHex: String(line.dropFirst(headerLength))),
+                  let control = frame.first else { continue }
+            let header = String(line.prefix(headerLength))
+
+            switch control >> 4 {
+            case 0:
+                let length = Int(control & 0x0F)
+                guard length > 0, frame.count > length else { continue }
+                reply.messages.append(ECUMessage(header: header, bytes: Array(frame[1...length])))
+            case 1:
+                guard frame.count > 2 else { continue }
+                let length = Int(control & 0x0F) << 8 | Int(frame[1])
+                pending[header] = Pending(length: length, bytes: Array(frame.dropFirst(2)), nextSequence: 1)
+            case 2:
+                guard var open = pending[header], open.nextSequence == control & 0x0F else { continue }
+                open.bytes += frame.dropFirst()
+                open.nextSequence = (open.nextSequence + 1) & 0x0F
+                pending[header] = open
+            default:
+                continue
+            }
+
+            if let open = pending[header], open.bytes.count >= open.length {
+                reply.messages.append(ECUMessage(header: header, bytes: Array(open.bytes.prefix(open.length))))
+                pending[header] = nil
+            }
+        }
+        reply.incompleteHeaders = Set(pending.keys)
+        return reply
+    }
+
+    /// 3 Zeichen bei 11-Bit-CAN (7E8 bis 7EF), 8 bei 29-Bit-CAN (18DAF1xx).
+    private static func canHeaderLength(of line: String) -> Int? {
+        if line.hasPrefix("18DAF1"), line.count >= 12 { return 8 }
+        if line.hasPrefix("7E"), line.count >= 7,
+           let third = line.dropFirst(2).first?.hexDigitValue, third >= 8 {
+            return 3
+        }
+        return nil
+    }
+
+    /// Nutzdaten je Steuergerät für die Antwort auf `request`, ohne Modus und PID.
+    static func payloadsByECU(in reply: HeaderedReply, request: String) -> [String: [UInt8]] {
+        guard let requestBytes = bytes(fromHex: request), let mode = requestBytes.first, mode < 0xC0 else {
+            return [:]
+        }
+        let prefix = [mode + 0x40] + requestBytes.dropFirst()
+        var result: [String: [UInt8]] = [:]
+        for message in reply.messages where message.bytes.starts(with: prefix) {
+            guard result[message.header] == nil else { continue }
+            result[message.header] = Array(message.bytes.dropFirst(prefix.count))
+        }
+        return result
+    }
+
+    /// Fasst die Antworten auf `03` und `07` je Steuergerät zusammen. `extraHeaders`
+    /// sind Steuergeräte, die nur auf `0101` geantwortet haben. Motor zuerst.
+    static func ecuReports(
+        stored: HeaderedReply,
+        pending: HeaderedReply,
+        extraHeaders: Set<String>
+    ) -> [ECUReport] {
+        let storedPayloads = payloadsByECU(in: stored, request: "03")
+        let pendingPayloads = payloadsByECU(in: pending, request: "07")
+        let headers = extraHeaders
+            .union(storedPayloads.keys)
+            .union(pendingPayloads.keys)
+            .union(stored.incompleteHeaders)
+            .union(pending.incompleteHeaders)
+
+        func codes(_ payload: [UInt8]?) -> [String]? {
+            payload.map { troubleCodes(in: [$0], isCAN: true) }
+        }
+        return headers.sorted().map { header in
+            ECUReport(
+                header: header,
+                storedCodes: codes(storedPayloads[header]),
+                pendingCodes: codes(pendingPayloads[header])
+            )
+        }
+    }
+
+    /// Das Motorsteuergerät, sonst die erste Antwort.
+    static func enginePayload(in payloads: [String: [UInt8]]) -> [UInt8]? {
+        payloads["7E8"] ?? payloads["18DAF110"] ?? payloads.keys.sorted().first.flatMap { payloads[$0] }
+    }
+}
+
+// MARK: - Löschen (Modus 04)
+
+/// Ergebnis des Löschbefehls.
+enum ClearCodesResult: Equatable, Sendable {
+    /// Mindestens ein Steuergerät hat mit `44` bestätigt. `alsoRejected`: ein anderes lehnte ab.
+    case cleared(alsoRejected: Bool)
+    case rejected
+    /// Keine verwertbare Antwort, ob gelöscht wurde zeigt erst das erneute Auslesen.
+    case noAnswer
+    /// Es wurde nichts gesendet, weil die Drehzahl nicht sicher 0 war.
+    case engineNotStopped
+}
+
+extension OBD2HexParser {
+    static func clearResult(_ raw: String) -> ClearCodesResult {
+        let lines = cleanedLines(raw, command: "04")
+        // "7F0478" heißt nur "Antwort folgt", das ist keine Ablehnung.
+        let isRejected = lines.contains { $0.hasPrefix("7F04") && !$0.hasPrefix("7F0478") }
+        if lines.contains(where: { $0 == "44" || $0.hasPrefix("4400") }) {
+            return .cleared(alsoRejected: isRejected)
+        }
+        return isRejected ? .rejected : .noAnswer
+    }
+}
+
 // MARK: - Ladedruck
 
 /// Relativer Ladedruck aus Saugrohr- und Umgebungsdruck.

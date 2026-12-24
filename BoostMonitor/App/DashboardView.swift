@@ -7,6 +7,7 @@ struct DashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingRecording = false
     @State private var isShowingDimmer = false
+    @State private var isShowingAdapterSheet = false
     @State private var isLockRequested = false
     @State private var isLandscape = false
 
@@ -48,6 +49,9 @@ struct DashboardView: View {
                     }
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingAdapterSheet) {
+            AdapterConnectSheet()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { manager.logger.flush() }
@@ -171,8 +175,8 @@ struct DashboardView: View {
         }
     }
 
-    /// Schneller Fahrzeugwechsel per Tap.
-    private var profileChip: some View {
+    /// Verbindungspunkt, Quelle und Profil-Kurzname. Tippen wechselt das Fahrzeug.
+    private var statusPill: some View {
         Menu {
             ForEach(manager.profileStore.profiles) { profile in
                 Button {
@@ -187,19 +191,108 @@ struct DashboardView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "car.side")
-                Text(manager.profile.name)
-                    .lineLimit(1)
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 9, height: 9)
+                Text(manager.dataSourceMode == .simulation ? "Simulation" : "Adapter")
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .layoutPriority(1)
+                Text(manager.profile.shortName)
                 Image(systemName: "chevron.up.chevron.down")
             }
             .dashFont(13)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
             .foregroundStyle(Theme.Colors.textPrimary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .frame(height: 30)
             .background(Theme.Colors.card, in: Capsule())
             .overlay(Capsule().strokeBorder(accent.opacity(0.6), lineWidth: 1))
         }
-        .accessibilityLabel("Fahrzeug-Profil \(manager.profile.name)")
+        .accessibilityLabel("\(manager.connectionTitle), Fahrzeug-Profil \(manager.profile.name)")
+    }
+
+    private var statusDotColor: Color {
+        if manager.connection.isConnected { return Theme.Colors.statusNormal }
+        return manager.isRunning ? Theme.Colors.statusCaution : Theme.Colors.textInactive
+    }
+
+    /// Live Activity ein und aus. Läuft sie, ist das Symbol immer grün,
+    /// unabhängig von der Akzentfarbe.
+    private var carPlayChip: some View {
+        Button {
+            manager.toggleLiveActivity()
+        } label: {
+            Image(systemName: manager.isLiveActivityActive ? "car.fill" : "car")
+                .dashFont(15)
+                .foregroundStyle(manager.isLiveActivityActive ? Color.green : Theme.Colors.textInactive)
+                .frame(width: 40, height: 30)
+                .background(Theme.Colors.card, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(manager.isLiveActivityActive ? Color.green : .clear, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(manager.isLiveActivityActive ? "Live Activity beenden" : "Live Activity starten")
+    }
+
+    // MARK: Nicht verbunden
+
+    /// Die Karte erscheint, solange weder ein Adapter verbunden ist noch die Simulation
+    /// läuft. Bei einem kurzen Aussetzer während der Fahrt bleiben die Instrumente stehen.
+    private var showsDisconnectedCard: Bool {
+        guard manager.isRunning else { return true }
+        guard manager.dataSourceMode == .obd2, manager.current == nil else { return false }
+        let phase = manager.adapterState.phase
+        return phase == .idle || phase == .connecting
+    }
+
+    private var disconnectedCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "car.side")
+                .dashFont(40)
+                .foregroundStyle(accent)
+            Text(manager.isRunning ? manager.connectionTitle : "Nicht verbunden")
+                .dashFont(20, .value)
+                .foregroundStyle(Theme.Colors.textPrimary)
+                .multilineTextAlignment(.center)
+            Text("Verbinde deinen OBD2-Adapter oder probiere alles mit der Simulation aus.")
+                .dashFont(13)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .multilineTextAlignment(.center)
+            Button {
+                isShowingAdapterSheet = true
+            } label: {
+                Label("Adapter verbinden", systemImage: "antenna.radiowaves.left.and.right")
+                    .dashFont(16, .value)
+                    .foregroundStyle(config.onAccentColor)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            Button {
+                manager.dataSourceMode = .simulation
+                manager.startSimulation()
+            } label: {
+                Label("Simulation starten", systemImage: "play.fill")
+                    .dashFont(16, .value)
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            if manager.isRunning {
+                Button("Verbindungsversuch abbrechen") {
+                    manager.disconnectAdapter()
+                }
+                .dashFont(13)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: 420)
+        .cardSurface(config.cardStyle)
+        .disabled(isLocked)
+        .opacity(isLocked ? 0.45 : 1)
     }
 
     private var config: DashboardConfig { manager.config }
@@ -222,24 +315,54 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 12) {
                 shiftLight
-                HStack(spacing: 8) {
-                    profileChip
-                    logChip
-                    dimChip
-                }
-                header
+                topBar
                 messages
-                warmUpBadge
-                portraitContent
+                if showsDisconnectedCard {
+                    disconnectedCard
+                        .padding(.top, 24)
+                } else {
+                    connectionLine
+                    warmUpBadge
+                    portraitContent
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
         .safeAreaInset(edge: .bottom) {
-            controls(compact: false)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Theme.Colors.background)
+            if !showsDisconnectedCard {
+                controls(compact: false)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Theme.Colors.background)
+            }
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            statusPill
+                .disabled(isLocked)
+            carPlayChip
+                .disabled(isLocked)
+                .opacity(isLocked ? 0.45 : 1)
+            Spacer(minLength: 0)
+            logChip
+                .disabled(isLocked)
+            dimChip
+            if isLandscape {
+                lockChip
+            }
+        }
+    }
+
+    /// Zwischenschritte wie "Warte auf Zündung", nur solange noch keine Werte fließen.
+    @ViewBuilder
+    private var connectionLine: some View {
+        if manager.isRunning, !manager.connection.isConnected {
+            Label(manager.connectionTitle, systemImage: "wifi.slash")
+                .dashFont(13)
+                .foregroundStyle(Theme.Colors.textSecondary)
         }
     }
 
@@ -273,17 +396,19 @@ struct DashboardView: View {
     private var landscapeLayout: some View {
         VStack(spacing: 6) {
             shiftLight
-            HStack(spacing: 8) {
-                profileChip
-                    .disabled(isLocked)
-                logChip
-                    .disabled(isLocked)
-                dimChip
-                lockChip
-            }
+            topBar
             messages
-            landscapeContent
+            if showsDisconnectedCard {
+                ScrollView {
+                    disconnectedCard
+                        .frame(maxWidth: .infinity)
+                }
                 .frame(maxHeight: .infinity)
+            } else {
+                connectionLine
+                landscapeContent
+                    .frame(maxHeight: .infinity)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -465,9 +590,10 @@ struct DashboardView: View {
 
     // MARK: Kopfbereich
 
+    /// Ausgeschaltet oder ohne Verbindung belegt die Leiste keinen Platz.
     @ViewBuilder
     private var shiftLight: some View {
-        if config.showShiftLight {
+        if config.showShiftLight, !showsDisconnectedCard {
             ShiftLightBar(fraction: shiftFraction)
         }
     }
@@ -483,25 +609,6 @@ struct DashboardView: View {
         case .boostPressure:
             return (live.boostPressure ?? 0) / scales.shiftLightBoostMaxBar
         }
-    }
-
-    private var header: some View {
-        HStack {
-            Label(
-                manager.connectionTitle,
-                systemImage: manager.connection.isConnected ? "dot.radiowaves.left.and.right" : "wifi.slash"
-            )
-            .foregroundStyle(manager.connection.isConnected ? accent : Theme.Colors.textInactive)
-            Spacer()
-            Label(
-                manager.isLiveActivityActive ? "Live Activity an" : "Live Activity aus",
-                systemImage: manager.isLiveActivityActive ? "car.fill" : "car"
-            )
-            .foregroundStyle(manager.isLiveActivityActive ? accent : Theme.Colors.textInactive)
-        }
-        .dashFont(13)
-        .lineLimit(1)
-        .minimumScaleFactor(0.6)
     }
 
     @ViewBuilder
@@ -595,16 +702,6 @@ struct DashboardView: View {
                 manager.toggleDataSource()
             }
             ControlButton(
-                title: manager.isLiveActivityActive ? "Activity aus" : "Live Activity",
-                systemImage: manager.isLiveActivityActive ? "car.fill" : "car",
-                isActive: manager.isLiveActivityActive,
-                accent: accent,
-                onAccent: config.onAccentColor,
-                compact: compact
-            ) {
-                manager.toggleLiveActivity()
-            }
-            ControlButton(
                 title: "Peaks Reset",
                 systemImage: "arrow.counterclockwise",
                 isActive: false,
@@ -629,6 +726,95 @@ struct DashboardView: View {
         }
         .disabled(isLocked)
         .opacity(isLocked ? 0.45 : 1)
+    }
+}
+
+// MARK: - Adapter-Auswahl
+
+/// Schnelle Adapter-Liste direkt aus dem Cockpit. Schließt sich, sobald Werte fließen.
+private struct AdapterConnectSheet: View {
+    @Environment(TelemetryManager.self) private var manager
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let state = manager.adapterState
+
+        NavigationStack {
+            Form {
+                Section {
+                    Text(state.bluetoothProblem ?? state.phase.title)
+                    if let errorMessage = manager.errorMessage {
+                        Text(errorMessage)
+                            .foregroundStyle(Theme.Colors.statusCritical)
+                    }
+                    Button(state.isScanning ? "Suche stoppen" : "Nach Adaptern suchen") {
+                        manager.toggleAdapterScan()
+                    }
+                }
+                .listRowBackground(Theme.Colors.card)
+
+                Section("Gefundene Geräte") {
+                    if state.devices.isEmpty {
+                        Text(state.isScanning ? "Suche läuft …" : "Noch keine Geräte gefunden.")
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+                    ForEach(sorted(state.devices)) { device in
+                        let isActive = manager.isRunning && state.activeDeviceID == device.id
+                        Button {
+                            manager.connectAdapter(device.id)
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(device.name)
+                                        .foregroundStyle(Theme.Colors.textPrimary)
+                                    Text(device.isCompatible ? "OBD2-kompatibel" : "Anderes Bluetooth-Gerät")
+                                        .dashFont(12)
+                                        .foregroundStyle(Theme.Colors.textSecondary)
+                                }
+                                Spacer()
+                                Text(isActive ? "Verbinde …" : "Verbinden")
+                                    .dashFont(13)
+                                    .foregroundStyle(manager.config.accentColor)
+                            }
+                        }
+                        .disabled(isActive)
+                    }
+                }
+                .listRowBackground(Theme.Colors.card)
+            }
+            .dashFont(16)
+            .scrollContentBackground(.hidden)
+            .background(Theme.Colors.background)
+            .navigationTitle("Adapter verbinden")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fertig") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear {
+            manager.dataSourceMode = .obd2
+            if RememberedAdapter.load() != nil {
+                if !manager.isRunning { manager.connectAdapter() }
+            } else if !manager.adapterState.isScanning {
+                manager.toggleAdapterScan()
+            }
+        }
+        .onDisappear {
+            if manager.adapterState.isScanning { manager.toggleAdapterScan() }
+        }
+        .onChange(of: manager.adapterState.phase) { _, phase in
+            if phase == .live { dismiss() }
+        }
+    }
+
+    private func sorted(_ devices: [OBD2Device]) -> [OBD2Device] {
+        devices.sorted { first, second in
+            if first.isCompatible != second.isCompatible { return first.isCompatible }
+            return first.name < second.name
+        }
     }
 }
 

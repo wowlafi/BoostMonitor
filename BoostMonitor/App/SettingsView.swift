@@ -23,7 +23,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .layout: return "Layout & Sichtbare Werte"
         case .carPlay: return "CarPlay-Kachel"
         case .alerts: return "Warnschwellen, Ton & Haptik"
-        case .recording: return "Diagnose & Aufzeichnungen"
+        case .recording: return "Aufzeichnung & CSV"
         case .system: return "System & Automation"
         }
     }
@@ -36,7 +36,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .layout: return "square.grid.2x2"
         case .carPlay: return "car"
         case .alerts: return "bell.badge"
-        case .recording: return "stethoscope"
+        case .recording: return "record.circle"
         case .system: return "gearshape.2"
         }
     }
@@ -873,7 +873,7 @@ struct SettingsView: View {
                 Text(errorMessage)
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
-            Text("Der kritische Alarm wiederholt sich etwa alle 11 Sekunden, bis du ihn im Dashboard quittierst. Die rote Warnung bleibt sichtbar. Mit dem Adapter ertönt er auch bei gesperrtem iPhone, mit der Simulation nur bei geöffneter App. Vibration gibt es nur bei geöffneter App. Weitere Schwellen und „Kritisch“-Werte stehen im Profil-Editor.")
+            Text("Der kritische Alarm wiederholt sich etwa alle 11 Sekunden, bis du ihn im Cockpit quittierst. Die rote Warnung bleibt sichtbar. Mit dem Adapter ertönt er auch bei gesperrtem iPhone, mit der Simulation nur bei geöffneter App. Vibration gibt es nur bei geöffneter App. Weitere Schwellen und „Kritisch“-Werte stehen im Profil-Editor.")
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
@@ -883,19 +883,10 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var recordingContent: some View {
-        if show(.recording, Keywords.diagnostics) {
-            NavigationLink {
-                DiagnosticsView()
-            } label: {
-                Label("Diagnose & Readiness", systemImage: "stethoscope")
-            }
-        }
-        if show(.recording, Keywords.recording) {
-            NavigationLink {
-                RecordingView()
-            } label: {
-                Label("CSV-Aufzeichnung & Logs", systemImage: "record.circle")
-            }
+        if show(.recording, Keywords.diagnostics) || show(.recording, Keywords.recording) {
+            Label("Diagnose, Logs und Timer findest du im Tab „Tools“.", systemImage: "wrench.and.screwdriver")
+                .dashFont(13)
+                .foregroundStyle(Theme.Colors.textSecondary)
         }
         if show(.recording, Keywords.dialect) {
             Picker("CSV-Format", selection: $csvDialect) {

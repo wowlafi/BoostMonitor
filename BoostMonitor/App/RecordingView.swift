@@ -4,6 +4,7 @@ import SwiftUI
 struct RecordingView: View {
     @Environment(TelemetryManager.self) private var manager
     @AppStorage(CSVDialect.storageKey) private var dialect = CSVDialect.german
+    @State private var viewedFile: CSVLogFile?
 
     private var logger: CSVDataLogger { manager.logger }
     private var accent: Color { manager.config.accentColor }
@@ -19,6 +20,9 @@ struct RecordingView: View {
         .navigationTitle("Aufzeichnung")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { logger.reload() }
+        .sheet(item: $viewedFile) { file in
+            CSVLogViewerView(file: file)
+        }
     }
 
     private var controlSection: some View {
@@ -73,27 +77,35 @@ struct RecordingView: View {
         } header: {
             Text("Logs")
         } footer: {
-            Text("Zum Löschen nach links wischen.")
+            Text("Antippen zeigt die Kurven. Zum Löschen nach links wischen.")
         }
         .listRowBackground(Theme.Colors.card)
     }
 
     private func row(_ file: CSVLogFile) -> some View {
         HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(file.date.formatted(
-                    .dateTime.day().month().year().hour().minute().locale(Locale(identifier: "de_DE"))
-                ))
-                Text("\(file.profile) · \(durationText(file.duration)) · \(sizeText(file.size))")
-                    .dashFont(12)
-                    .foregroundStyle(Theme.Colors.textSecondary)
+            Button {
+                viewedFile = file
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(file.date.formatted(
+                        .dateTime.day().month().year().hour().minute().locale(Locale(identifier: "de_DE"))
+                    ))
+                    .foregroundStyle(Theme.Colors.textPrimary)
+                    Text("\(file.profile) · \(durationText(file.duration)) · \(sizeText(file.size))")
+                        .dashFont(12)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Spacer()
+            // Ohne eigenen Stil würde die ganze Zeile auch das Teilen auslösen.
+            .buttonStyle(.borderless)
+            .accessibilityHint("Zeigt die Kurven an")
             ShareLink(item: file.url) {
                 Image(systemName: "square.and.arrow.up")
                     .frame(width: 34, height: 34)
             }
-            // Ohne eigenen Stil würde die ganze Zeile das Teilen auslösen.
             .buttonStyle(.borderless)
             .accessibilityLabel("Log teilen")
         }

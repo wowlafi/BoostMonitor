@@ -63,6 +63,14 @@ enum CSVLogFormat {
         ("actual_torque_pct", .actualTorque, 0)
     ]
 
+    /// Lesbarer Name zu einer Spaltenüberschrift, unbekannte bleiben wie sie sind.
+    static func title(forHeader header: String) -> String {
+        if header == "gear" { return "Gang" }
+        guard let column = columns.first(where: { $0.header == header }) else { return header }
+        let unit = column.metric.unit
+        return unit.isEmpty || column.metric == .runTime ? column.metric.title : "\(column.metric.title) (\(unit))"
+    }
+
     static func header(_ dialect: CSVDialect) -> String {
         (["timestamp_iso8601", "elapsed_s", "profile", "source", "gear"] + columns.map(\.header))
             .joined(separator: String(dialect.separator))

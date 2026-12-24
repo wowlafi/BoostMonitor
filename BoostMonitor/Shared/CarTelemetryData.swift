@@ -1,5 +1,14 @@
 import Foundation
 
+// MARK: - Tempo-Messpunkt
+
+/// Ein tatsächlich gelesener Tempowert (`010D`) mit monotonem Zeitstempel.
+struct SpeedSample: Codable, Hashable, Sendable {
+    let kmh: Double
+    /// Sekunden seit dem Gerätestart, unabhängig von Uhrumstellungen.
+    let uptime: TimeInterval
+}
+
 // MARK: - Messdatensatz
 
 /// Ein Satz Messwerte zu einem Zeitpunkt. `nil` bedeutet: Das Fahrzeug liefert
@@ -58,6 +67,8 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var demandTorque: Double? = nil
     /// Ist-Drehmoment in Prozent.
     var actualTorque: Double? = nil
+    /// Letzter `010D`-Messpunkt für den Beschleunigungs-Timer.
+    var speedSample: SpeedSample? = nil
 
     subscript(metric: TelemetryMetric) -> Double? {
         get {

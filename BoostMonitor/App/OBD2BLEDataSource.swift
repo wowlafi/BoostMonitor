@@ -78,6 +78,8 @@ struct OBD2Configuration: Hashable, Sendable {
     var ambientFallbackBar = 1.013
     /// Nur diese Werte werden abgefragt.
     var neededMetrics: Set<TelemetryMetric> = [.boost, .rpm]
+    /// Solange der Beschleunigungs-Timer scharf ist, hat `010D` Vorrang.
+    var prioritizeSpeed = false
 
     /// Sendbare, eingeschaltete Sonder-PIDs.
     var activeCustomPIDs: [CustomPIDDefinition] {
@@ -229,6 +231,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         .catalystTemperature, .commandedEquivalenceRatio, .engineFuelRate,
         .driverDemandTorque, .actualEngineTorque
     ]
+    /// Während des Timers kommt so oft ein anderer Wert zwischen zwei Tempo-Abfragen.
+    private static let priorityOtherSpacing: TimeInterval = 0.5
     private static let traceLimit = 120
     private static let traceDuration: TimeInterval = 30
     private static let statisticsWindow: TimeInterval = 5
@@ -307,8 +311,15 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var isProtocolRequested = false
     private var lastExtraRead = 0.0
 
+    // Tempo für den Beschleunigungs-Timer
+    private var speedSample: SpeedSample?
+    private var lastPriorityOther = 0.0
+
     // Diagnose
-    private var diagnosticsCompletion: ((Result<DiagnosticReport, DiagnosticsError>) -> Void)?
+    private var diagnosticsCompletion: ((Result<DiagnosticOutcome, DiagnosticsError>) -> Void)?
+    private var isClearRequested = false
+    /// `true`, solange nach `ATH1` kein bestätigtes `ATH0` folgte.
+    private var headersMayBeActive = false
 
     init(configuration: OBD2Configuration = OBD2Configuration()) {
         self.configuration = configuration
@@ -447,11 +458,21 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
-    // MARK: Diagnose (nur lesend)
+    // MARK: Diagnose
 
     /// Liest Fehlerspeicher und Zähler genau einmal. Die Abfrage läuft zwischen zwei
     /// Durchläufen des Live-Betriebs, der danach weiterläuft.
-    func readDiagnostics() async -> Result<DiagnosticReport, DiagnosticsError> {
+    func readDiagnostics() async -> Result<DiagnosticOutcome, DiagnosticsError> {
+        await enqueueDiagnostics(clearFirst: false)
+    }
+
+    /// Sendet Modus 04, nur nach einer frisch gemessenen Drehzahl von 0, und liest
+    /// danach alles neu aus.
+    func clearTroubleCodes() async -> Result<DiagnosticOutcome, DiagnosticsError> {
+        await enqueueDiagnostics(clearFirst: true)
+    }
+
+    private func enqueueDiagnostics(clearFirst: Bool) async -> Result<DiagnosticOutcome, DiagnosticsError> {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard self.state.phase == .live else {
@@ -462,20 +483,147 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     continuation.resume(returning: .failure(.busy))
                     return
                 }
+                self.isClearRequested = clearFirst
                 self.diagnosticsCompletion = { continuation.resume(returning: $0) }
             }
         }
     }
 
-    private func finishDiagnostics(_ result: Result<DiagnosticReport, DiagnosticsError>) {
+    private func finishDiagnostics(_ result: Result<DiagnosticOutcome, DiagnosticsError>) {
         let completion = diagnosticsCompletion
         diagnosticsCompletion = nil
+        isClearRequested = false
         completion?(result)
     }
 
-    /// Ausschließlich die Lese-Dienste 01, 03 und 07. Modus 04 (Löschen) wird nie gesendet.
+    private func runDiagnosticsJob(completion: @escaping (DiagnosticOutcome) -> Void) {
+        guard isClearRequested else {
+            performDiagnostics { completion(DiagnosticOutcome(report: $0, clearResult: nil)) }
+            return
+        }
+        isClearRequested = false
+        performClear { result in
+            // Den Steuergeräten kurz Zeit geben, dann den neuen Stand lesen.
+            self.schedule(after: 0.7) {
+                self.performDiagnostics { completion(DiagnosticOutcome(report: $0, clearResult: result)) }
+            }
+        }
+    }
+
+    /// Einzige Stelle, an der Modus 04 gesendet wird.
+    private func performClear(completion: @escaping (ClearCodesResult) -> Void) {
+        sendRequest(StandardPID.engineRPM.request) { response in
+            guard case .data(let payloads) = response,
+                  !payloads.isEmpty,
+                  payloads.allSatisfy({ StandardPID.engineRPM.decode($0) == 0 }) else {
+                completion(.engineNotStopped)
+                return
+            }
+            self.send(
+                "04",
+                timeout: 6,
+                accepts: { OBD2HexParser.response($0, to: "04") != .unrelated },
+                completion: { reply in
+                    if case .text(let raw) = reply {
+                        completion(OBD2HexParser.clearResult(raw))
+                    } else {
+                        completion(.noAnswer)
+                    }
+                }
+            )
+        }
+    }
+
+    /// `0101`, `03` und `07`, auf CAN möglichst mit Steuergeräte-Kopf, danach die Zähler.
     private func performDiagnostics(completion: @escaping (DiagnosticReport) -> Void) {
-        var report = DiagnosticReport()
+        let finish: (DiagnosticReport) -> Void = { report in
+            self.readDistances(into: report, completion: completion)
+        }
+        guard (6...9).contains(protocolNumber) else {
+            readWithoutHeaders(completion: finish)
+            return
+        }
+        readWithHeaders { report in
+            if let report {
+                finish(report)
+            } else {
+                self.readWithoutHeaders(completion: finish)
+            }
+        }
+    }
+
+    /// Liefert `nil`, wenn der Adapter `ATH1` ablehnt oder keine Köpfe schickt. In jedem
+    /// Fall wird vor der Rückgabe wieder `ATH0` gesendet. Bricht die Verbindung ab, setzt
+    /// die Neueinrichtung (`ATZ`, `ATH0`) den Adapter zurück.
+    private func readWithHeaders(completion: @escaping (DiagnosticReport?) -> Void) {
+        func finish(_ report: DiagnosticReport?) {
+            disableHeaders { completion(report) }
+        }
+        func query(_ request: String, then: @escaping (HeaderedReply) -> Void) {
+            send(
+                request,
+                timeout: 5,
+                accepts: { raw in
+                    !OBD2HexParser.headeredReply(raw, command: request).messages.isEmpty
+                        || OBD2HexParser.response(raw, to: request) != .unrelated
+                        || !OBD2HexParser.headeredReply(raw, command: request).incompleteHeaders.isEmpty
+                },
+                completion: { reply in
+                    if case .text(let raw) = reply {
+                        then(OBD2HexParser.headeredReply(raw, command: request))
+                    } else {
+                        then(HeaderedReply())
+                    }
+                }
+            )
+        }
+
+        headersMayBeActive = true
+        sendExpectingOK("ATH1") { accepted in
+            guard accepted else {
+                finish(nil)
+                return
+            }
+            query("0101") { status in
+                query("03") { stored in
+                    query("07") { pending in
+                        let statusPayloads = OBD2HexParser.payloadsByECU(in: status, request: "0101")
+                        let ecus = OBD2HexParser.ecuReports(
+                            stored: stored,
+                            pending: pending,
+                            extraHeaders: Set(statusPayloads.keys)
+                        )
+                        guard !ecus.isEmpty else {
+                            finish(nil)
+                            return
+                        }
+                        var report = DiagnosticReport()
+                        report.monitorStatus = OBD2HexParser.enginePayload(in: statusPayloads)
+                            .flatMap { OBD2HexParser.monitorStatus(in: [$0]) }
+                        report.ecus = ecus
+                        finish(report)
+                    }
+                }
+            }
+        }
+    }
+
+    private func disableHeaders(completion: @escaping () -> Void) {
+        sendExpectingOK("ATH0") { accepted in
+            if accepted {
+                self.headersMayBeActive = false
+                completion()
+            } else {
+                // Die Werkseinstellung schaltet die Köpfe sicher ab.
+                self.resetAdapterSettings {
+                    self.headersMayBeActive = false
+                    completion()
+                }
+            }
+        }
+    }
+
+    private func readWithoutHeaders(completion: @escaping (DiagnosticReport) -> Void) {
         let isCAN = (6...9).contains(protocolNumber)
 
         func query(_ request: String, then: @escaping ([[UInt8]]?) -> Void) {
@@ -487,30 +635,45 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 }
             }
         }
+
+        query("0101") { status in
+            query("03") { stored in
+                query("07") { pending in
+                    var report = DiagnosticReport()
+                    report.monitorStatus = status.flatMap(OBD2HexParser.monitorStatus)
+                    report.ecus = [ECUReport(
+                        header: "",
+                        storedCodes: stored.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) },
+                        pendingCodes: pending.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) }
+                    )]
+                    completion(report)
+                }
+            }
+        }
+    }
+
+    private func readDistances(into report: DiagnosticReport, completion: @escaping (DiagnosticReport) -> Void) {
+        var report = report
+
         func queryDistance(_ pid: UInt8, then: @escaping (Int?) -> Void) {
             guard supportedPIDs.contains(pid) else {
                 then(nil)
                 return
             }
-            query(String(format: "01%02X", Int(pid))) { payloads in
-                then(payloads.flatMap(OBD2HexParser.distanceKilometers))
+            sendRequest(String(format: "01%02X", Int(pid)), timeout: 5) { response in
+                if case .data(let payloads) = response {
+                    then(OBD2HexParser.distanceKilometers(in: payloads))
+                } else {
+                    then(nil)
+                }
             }
         }
 
-        query("0101") { status in
-            report.monitorStatus = status.flatMap(OBD2HexParser.monitorStatus)
-            query("03") { stored in
-                report.storedCodes = stored.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) }
-                query("07") { pending in
-                    report.pendingCodes = pending.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) }
-                    queryDistance(0x31) { sinceClear in
-                        report.distanceSinceClearKm = sinceClear
-                        queryDistance(0x21) { withLamp in
-                            report.distanceWithLampKm = withLamp
-                            completion(report)
-                        }
-                    }
-                }
+        queryDistance(0x31) { sinceClear in
+            report.distanceSinceClearKm = sinceClear
+            queryDistance(0x21) { withLamp in
+                report.distanceWithLampKm = withLamp
+                completion(report)
             }
         }
     }
@@ -600,6 +763,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         protocolName = nil
         isProtocolRequested = false
         responseTimes = []
+        speedSample = nil
+        headersMayBeActive = false
         finishDiagnostics(.failure(.interrupted))
     }
 
@@ -1120,6 +1285,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         lastRead = [:]
         pausedUntil = [:]
         silence = 0
+        speedSample = nil
         aspiration = AspirationDetector()
         buildPlan()
 
@@ -1235,9 +1401,14 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// Ladedruck und Drehzahl in jedem Durchlauf, dazu reihum ein mittlerer Wert
     /// und höchstens ein fälliger träger Wert.
     private func runCycle() {
+        // Sicherheitsnetz: Im Live-Betrieb dürfen die Köpfe nie aktiv sein.
+        if headersMayBeActive {
+            disableHeaders { self.runCycle() }
+            return
+        }
         if diagnosticsCompletion != nil {
-            performDiagnostics { report in
-                self.finishDiagnostics(.success(report))
+            runDiagnosticsJob { outcome in
+                self.finishDiagnostics(.success(outcome))
                 self.schedule(after: 0.05) { self.runCycle() }
             }
             return
@@ -1287,12 +1458,33 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             if isExtra(next) { lastExtraRead = now }
         }
 
+        if configuration.prioritizeSpeed, isSupported(.vehicleSpeed) {
+            items = speedFirstItems(at: now)
+        }
+
         let isIdle = items.isEmpty
         poll(items) {
             self.publishSample()
             // Lässt der Bluetooth-Queue Luft und bremst Adapter ohne schnelle Werte.
             self.schedule(after: isIdle ? 0.25 : (self.fastItems.isEmpty ? 0.1 : 0.01)) { self.runCycle() }
         }
+    }
+
+    /// `010D` in jedem Durchlauf, dazwischen reihum der am längsten nicht gelesene Wert,
+    /// damit Warnungen weiter funktionieren.
+    private func speedFirstItems(at now: TimeInterval) -> [PollItem] {
+        let speed = PollItem.standard(.vehicleSpeed)
+        var items = [speed]
+        if now - lastPriorityOther >= Self.priorityOtherSpacing {
+            let others = (fastItems + mediumItems + slowItems).filter {
+                $0.key != speed.key && !isPaused($0, at: now)
+            }
+            if let next = others.min(by: { (lastRead[$0.key] ?? 0) < (lastRead[$1.key] ?? 0) }) {
+                items.append(next)
+                lastPriorityOther = now
+            }
+        }
+        return items
     }
 
     private func poll(_ items: [PollItem], completion: @escaping () -> Void) {
@@ -1340,6 +1532,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     self.silence += 2
                 default:
                     self.silence += 1
+                }
+                if pid == .vehicleSpeed, let value {
+                    self.speedSample = SpeedSample(kmh: value, uptime: ProcessInfo.processInfo.systemUptime)
                 }
                 self.store(value, for: item)
                 completion()
@@ -1513,6 +1708,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             demandTorque: standard(.driverDemandTorque),
             actualTorque: standard(.actualEngineTorque)
         )
+        data.speedSample = speedSample
         for definition in configuration.activeCustomPIDs {
             guard let value = values[PollItem.custom(definition).key] else { continue }
             let metric = definition.targetMetric

@@ -10,13 +10,16 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            Tab("Dashboard", systemImage: "gauge.with.needle") {
+            Tab("Cockpit", systemImage: "gauge.with.needle") {
                 DashboardView()
             }
             Tab("Verlauf", systemImage: "chart.xyaxis.line") {
                 ChartsView()
             }
-            Tab("Einstellungen", systemImage: "gearshape") {
+            Tab("Tools", systemImage: "wrench.and.screwdriver") {
+                ToolsView()
+            }
+            Tab("Setup", systemImage: "gearshape") {
                 SettingsView()
             }
         }

@@ -104,11 +104,13 @@ struct TelemetryHistorySample: Identifiable, Hashable, Sendable {
     var id: Date { timestamp }
 }
 
-/// Ringpuffer für die letzten 60 Sekunden. Alte Messpunkte fallen vorne heraus.
+/// Ringpuffer für die letzten 5 Minuten, höchstens rund 900 Messpunkte. Alte
+/// Messpunkte fallen vorne heraus. Nur im Arbeitsspeicher.
 struct TelemetryHistory: Sendable {
-    static let duration: TimeInterval = 60
-    private static let minimumSpacing: TimeInterval = 0.2
-    private static let capacity = 320
+    static let duration: TimeInterval = 300
+    /// Etwas unter 1/3 s, damit 10 Messungen je Sekunde etwa jede vierte ergeben.
+    private static let minimumSpacing: TimeInterval = 0.33
+    private static let capacity = 920
 
     private(set) var samples: [TelemetryHistorySample] = []
 
@@ -369,7 +371,7 @@ final class TelemetryManager {
     private(set) var isRunning = false
     private(set) var isLiveActivityActive = false
     private(set) var errorMessage: String?
-    /// Verlauf der letzten 60 Sekunden für die Diagramme.
+    /// Verlauf der letzten 5 Minuten für die Diagramme.
     private(set) var history = TelemetryHistory()
     /// Bluetooth-Suche, Verbindung und erkannte Sensoren des OBD2-Adapters.
     private(set) var adapterState = OBD2BLEDataSource.initialState()
@@ -389,6 +391,16 @@ final class TelemetryManager {
 
     /// CSV-Aufzeichnung der Live-Werte.
     let logger = CSVDataLogger()
+
+    /// Beschleunigungs-Timer, Zeiten nur im Arbeitsspeicher.
+    private(set) var accelerationTimer = AccelerationTimer(
+        mode: UserDefaults.standard.string(forKey: AccelerationMode.storageKey)
+            .flatMap(AccelerationMode.init(rawValue:)) ?? .zeroToHundred
+    )
+    @ObservationIgnored private var isAccelerationScreenVisible = false
+    @ObservationIgnored private var simulatedRun: SimulatedSpeedRun?
+    /// Die Diagnose braucht die Drehzahl für die Sperre von Modus 04.
+    @ObservationIgnored private var isDiagnosticsScreenVisible = false
 
     /// Ton- und Haptik-Hinweise.
     let alerts = AlertFeedbackManager()
@@ -683,11 +695,18 @@ final class TelemetryManager {
         if needed.contains(.voltage) || needed.contains(.oilPressure) {
             needed.insert(.rpm)
         }
+        if isAccelerationScreenVisible {
+            needed.insert(.speed)
+        }
+        if isDiagnosticsScreenVisible {
+            needed.insert(.rpm)
+        }
         obd2Source.setConfiguration(OBD2Configuration(
             customPIDs: active.customPIDs,
             preferCustomBoostPID: active.preferCustomBoostPID,
             ambientFallbackBar: active.ambientPressureFallbackBar,
-            neededMetrics: needed
+            neededMetrics: needed,
+            prioritizeSpeed: isAccelerationScreenVisible && accelerationTimer.isActive
         ))
     }
 
@@ -744,9 +763,61 @@ final class TelemetryManager {
         return rpm / speed
     }
 
-    func readDiagnostics() async -> Result<DiagnosticReport, DiagnosticsError> {
+    func readDiagnostics() async -> Result<DiagnosticOutcome, DiagnosticsError> {
         guard dataSourceMode == .obd2, isRunning else { return .failure(.notReady) }
         return await obd2Source.readDiagnostics()
+    }
+
+    /// Modus 04 nur mit echtem Adapter und stehendem Motor.
+    var canClearTroubleCodes: Bool {
+        dataSourceMode == .obd2 && isRunning && adapterState.phase == .live && liveData?.engineRPM == 0
+    }
+
+    func clearTroubleCodes() async -> Result<DiagnosticOutcome, DiagnosticsError> {
+        guard canClearTroubleCodes else { return .failure(.notReady) }
+        return await obd2Source.clearTroubleCodes()
+    }
+
+    func setDiagnosticsScreen(visible: Bool) {
+        isDiagnosticsScreenVisible = visible
+        updatePolling()
+    }
+
+    // MARK: Beschleunigungs-Timer
+
+    /// Verlässt man die Ansicht oder die App, wird eine Messung verworfen.
+    func setAccelerationScreen(visible: Bool) {
+        isAccelerationScreenVisible = visible
+        if !visible {
+            accelerationTimer.reset()
+            simulatedRun = nil
+        }
+        updatePolling()
+    }
+
+    func setAccelerationMode(_ mode: AccelerationMode) {
+        UserDefaults.standard.set(mode.rawValue, forKey: AccelerationMode.storageKey)
+        accelerationTimer.setMode(mode)
+        simulatedRun = nil
+        updatePolling()
+    }
+
+    func armAccelerationTimer() {
+        accelerationTimer.arm()
+        simulatedRun = connection.isSimulated
+            ? SimulatedSpeedRun(mode: accelerationTimer.mode, start: ProcessInfo.processInfo.systemUptime)
+            : nil
+        updatePolling()
+    }
+
+    func resetAccelerationTimer() {
+        accelerationTimer.reset()
+        simulatedRun = nil
+        updatePolling()
+    }
+
+    func clearAccelerationRuns() {
+        accelerationTimer.clearRuns()
     }
 
     private func vehicleIdentified(_ vin: String) {
@@ -818,7 +889,7 @@ final class TelemetryManager {
     /// Verbindet mit dem gewählten oder, ohne Angabe, mit dem gemerkten Adapter.
     func connectAdapter(_ deviceID: UUID? = nil) {
         guard let id = deviceID ?? RememberedAdapter.load()?.id else {
-            errorMessage = "Wähle zuerst in den Einstellungen unter „OBD2-Adapter“ deinen Adapter aus."
+            errorMessage = "Wähle zuerst deinen Adapter aus: im Cockpit über „Adapter verbinden“ oder im Tab Setup unter „Verbindung & Adapter“."
             return
         }
         // Nur beim ersten Mal einschalten, danach entscheidet der Schalter in den Einstellungen.
@@ -876,6 +947,8 @@ final class TelemetryManager {
         alerts.stop()
         warningEvaluator = WarningEvaluator(limits: profile.limits)
         history.clear()
+        // Nur ein Aussetzer innerhalb dieser Sitzung lässt die Instrumente stehen.
+        current = nil
         warning = .none
         criticalMetrics = []
         errorMessage = nil
@@ -898,6 +971,8 @@ final class TelemetryManager {
         streamTask = nil
         isRunning = false
         connection = .disconnected
+        accelerationTimer.reset()
+        simulatedRun = nil
         warning = .none
         criticalMetrics = []
         endRecording()
@@ -938,6 +1013,7 @@ final class TelemetryManager {
         case .sample(let raw):
             process(raw)
         case .disconnected(let reason):
+            accelerationTimer.interrupt()
             connection.isConnected = false
             warning = .none
             criticalMetrics = []
@@ -955,6 +1031,19 @@ final class TelemetryManager {
         guard raw.isValid else { return }
 
         var raw = raw
+        if connection.isSimulated, let run = simulatedRun, accelerationTimer.isActive {
+            let uptime = ProcessInfo.processInfo.systemUptime
+            let kmh = run.kmh(at: uptime)
+            raw.speed = kmh
+            raw.speedSample = SpeedSample(kmh: kmh, uptime: uptime)
+        }
+        // Ungeglättete Werte, sonst würde die Zeit verfälscht.
+        if accelerationTimer.isActive, let sample = raw.speedSample {
+            accelerationTimer.feed(sample, date: raw.timestamp)
+            if !accelerationTimer.isActive {
+                updatePolling()
+            }
+        }
         let active = profile
         raw.gear = gearEstimator.update(
             rpm: raw.engineRPM,

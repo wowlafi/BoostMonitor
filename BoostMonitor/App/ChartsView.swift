@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ChartsView: View {
     @Environment(TelemetryManager.self) private var manager
+    @AppStorage("chartWindowSeconds") private var windowSeconds = 60
+
+    private var window: Double { Double(windowSeconds) }
 
     var body: some View {
         let config = manager.config
@@ -11,6 +14,12 @@ struct ChartsView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 14) {
+                    Picker("Zeitfenster", selection: $windowSeconds) {
+                        Text("30 s").tag(30)
+                        Text("60 s").tag(60)
+                        Text("5 min").tag(300)
+                    }
+                    .pickerStyle(.segmented)
                     metricSelector
                     ForEach(config.visibleChartMetrics) { metric in
                         chart(for: metric, samples: samples)
@@ -55,15 +64,12 @@ struct ChartsView: View {
     private func chart(for metric: TelemetryMetric, samples: [TelemetryHistorySample]) -> some View {
         let settings = manager.displaySettings
         let scale = manager.profile.scale(for: metric, settings: settings)
-        // Zeitachse relativ zum neuesten Messpunkt: -60 s bis 0 s.
+        // Zeitachse relativ zum neuesten Messpunkt, zum Beispiel -60 s bis 0 s.
         let newest = samples.last?.timestamp ?? Date()
-        let points = samples.compactMap { sample in
-            sample.data[metric].map {
-                ChartPoint(
-                    seconds: sample.timestamp.timeIntervalSince(newest),
-                    value: settings.converted($0, for: metric)
-                )
-            }
+        let points: [SeriesPoint] = samples.compactMap { sample in
+            let seconds = sample.timestamp.timeIntervalSince(newest)
+            guard seconds >= -window, let value = sample.data[metric] else { return nil }
+            return SeriesPoint(x: seconds, y: settings.converted(value, for: metric))
         }
         let currentText = samples.last.map { sample in
             sample.data[metric].map { settings.formattedValue($0, for: metric) } ?? "n/a"
@@ -73,9 +79,11 @@ struct ChartsView: View {
             title: metric.title,
             unit: settings.unitSymbol(for: metric),
             points: points,
+            newest: newest,
+            window: window,
             currentText: currentText ?? "––",
             emptyText: samples.isEmpty
-                ? "Noch keine Daten – starte die Verbindung oder Simulation im Dashboard."
+                ? "Noch keine Daten – starte die Verbindung oder Simulation im Cockpit."
                 : "Dieses Fahrzeug liefert keinen Wert für \(metric.title).",
             warningValue: warningValue(for: metric).map { settings.converted($0, for: metric) },
             baseRange: scale.minimum...scale.maximum,
@@ -112,19 +120,16 @@ struct ChartsView: View {
     }
 }
 
-private struct ChartPoint: Identifiable {
-    let seconds: Double
-    let value: Double
-
-    var id: Double { seconds }
-}
-
 private struct HistoryChart: View {
     @Environment(\.typography) private var typography
 
     let title: String
     let unit: String
-    let points: [ChartPoint]
+    let points: [SeriesPoint]
+    /// Zeitpunkt, zu dem `x = 0` gehört.
+    let newest: Date
+    /// Sichtbare Sekunden.
+    let window: Double
     let currentText: String
     /// Hinweis, solange es keine Messpunkte gibt.
     let emptyText: String
@@ -133,9 +138,50 @@ private struct HistoryChart: View {
     let color: Color
     let cardStyle: CardSurfaceStyle
 
+    /// Fadenkreuz als fester Zeitpunkt, damit es mit den Daten mitwandert.
+    @State private var selectedDate: Date?
+
+    private static let clockFormat = Date.FormatStyle()
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+        .second(.twoDigits)
+
+    private var selected: SeriesPoint? {
+        guard let selectedDate else { return nil }
+        let x = selectedDate.timeIntervalSince(newest)
+        guard x >= -window else { return nil }
+        return SeriesMath.nearest(to: x, in: points)
+    }
+
+    /// Höchstens rund 300 Punkte je Diagramm, Spitzen bleiben erhalten.
+    private var shownPoints: [SeriesPoint] {
+        guard points.count > 300 else { return points }
+        return SeriesMath.minMax(
+            points,
+            bucketWidth: window / 150,
+            offset: newest.timeIntervalSinceReferenceDate
+        )
+    }
+
+    private var axisValues: [Double] {
+        stride(from: -window, through: 0, by: window / 4).map { $0 }
+    }
+
+    private func axisText(_ seconds: Double) -> String {
+        if window >= 300, seconds != 0 {
+            return "\(TelemetryMetric.format(seconds / 60, digits: 2)) min"
+        }
+        return "\(Int(seconds.rounded())) s"
+    }
+
+    private func calloutTime(_ point: SeriesPoint) -> String {
+        let date = newest.addingTimeInterval(point.x)
+        return "\(TelemetryMetric.format(point.x, digits: 1)) s · \(date.formatted(Self.clockFormat))"
+    }
+
     /// Die Achse wächst mit, falls Werte außerhalb des Grundbereichs liegen.
     private var range: ClosedRange<Double> {
-        let values = points.map(\.value)
+        let values = points.map(\.y)
         let lower = min(baseRange.lowerBound, values.min() ?? baseRange.lowerBound)
         let upper = max(
             baseRange.upperBound,
@@ -181,47 +227,37 @@ private struct HistoryChart: View {
 
     private var chart: some View {
         let yRange = range
+        let marker = selected
 
         return Chart {
-            ForEach(points) { point in
-                AreaMark(
-                    x: .value("Zeit", point.seconds),
-                    yStart: .value("Basis", yRange.lowerBound),
-                    yEnd: .value(title, point.value)
-                )
-                .foregroundStyle(LinearGradient(
-                    colors: [color.opacity(0.55), color.opacity(0.05)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ))
-
-                LineMark(
-                    x: .value("Zeit", point.seconds),
-                    y: .value(title, point.value)
-                )
-                .foregroundStyle(color)
-                .lineStyle(StrokeStyle(lineWidth: 2.5))
-            }
-
-            if let warningValue {
-                RuleMark(y: .value("Warnschwelle", warningValue))
-                    .foregroundStyle(Theme.Colors.statusCritical)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
-                    .annotation(position: .bottom, alignment: .leading) {
-                        Text("Warnschwelle")
-                            .font(typography.font(10))
-                            .foregroundStyle(Theme.Colors.statusCritical)
-                    }
+            series(lowerBound: yRange.lowerBound)
+            warningLine
+            if let marker {
+                crosshair(marker)
             }
         }
-        .chartXScale(domain: -TelemetryHistory.duration...0)
+        .chartOverlay { proxy in
+            ChartTouchLayer(
+                proxy: proxy,
+                onScrub: { selectedDate = newest.addingTimeInterval($0) },
+                onTap: { x in
+                    // Ein zweiter Tipp auf die Linie blendet sie wieder aus.
+                    if let marker, abs(marker.x - x) < window * 0.03 {
+                        selectedDate = nil
+                    } else {
+                        selectedDate = newest.addingTimeInterval(x)
+                    }
+                }
+            )
+        }
+        .chartXScale(domain: -window...0)
         .chartYScale(domain: yRange)
         .chartXAxis {
-            AxisMarks(values: [-60.0, -45.0, -30.0, -15.0, 0.0]) { value in
+            AxisMarks(values: axisValues) { value in
                 AxisGridLine()
                 AxisValueLabel(anchor: value.index == 4 ? .topTrailing : .top) {
                     if let seconds = value.as(Double.self) {
-                        Text("\(Int(seconds)) s")
+                        Text(axisText(seconds))
                             .font(typography.font(10))
                     }
                 }
@@ -240,5 +276,61 @@ private struct HistoryChart: View {
                 }
             }
         }
+    }
+
+    @ChartContentBuilder
+    private func series(lowerBound: Double) -> some ChartContent {
+        ForEach(shownPoints) { point in
+            AreaMark(
+                x: .value("Zeit", point.x),
+                yStart: .value("Basis", lowerBound),
+                yEnd: .value(title, point.y)
+            )
+            .foregroundStyle(LinearGradient(
+                colors: [color.opacity(0.55), color.opacity(0.05)],
+                startPoint: .top,
+                endPoint: .bottom
+            ))
+
+            LineMark(
+                x: .value("Zeit", point.x),
+                y: .value(title, point.y)
+            )
+            .foregroundStyle(color)
+            .lineStyle(StrokeStyle(lineWidth: 2.5))
+        }
+    }
+
+    @ChartContentBuilder
+    private var warningLine: some ChartContent {
+        if let warningValue {
+            RuleMark(y: .value("Warnschwelle", warningValue))
+                .foregroundStyle(Theme.Colors.statusCritical)
+                .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                .annotation(position: .bottom, alignment: .leading) {
+                    Text("Warnschwelle")
+                        .font(typography.font(10))
+                        .foregroundStyle(Theme.Colors.statusCritical)
+                }
+        }
+    }
+
+    @ChartContentBuilder
+    private func crosshair(_ point: SeriesPoint) -> some ChartContent {
+        RuleMark(x: .value("Auswahl", point.x))
+            .foregroundStyle(Theme.Colors.textSecondary)
+            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            .annotation(
+                position: .top,
+                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))
+            ) {
+                ChartCallout(
+                    time: calloutTime(point),
+                    value: "\(TelemetryMetric.format(point.y, digits: 2)) \(unit)",
+                    color: color
+                )
+            }
+        PointMark(x: .value("Zeit", point.x), y: .value(title, point.y))
+            .foregroundStyle(Theme.Colors.textPrimary)
     }
 }

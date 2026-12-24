@@ -3,15 +3,21 @@ import UIKit
 
 // MARK: - Ergebnis
 
-/// Ergebnis einer einmaligen, rein lesenden Diagnose-Abfrage. `nil` bedeutet:
-/// Das Fahrzeug hat darauf nicht geantwortet, nicht "kein Fehler".
+/// Ergebnis einer einmaligen Diagnose-Abfrage. `nil` bedeutet: Das Fahrzeug hat
+/// darauf nicht geantwortet, nicht "kein Fehler".
 struct DiagnosticReport: Sendable {
     var date = Date()
     var monitorStatus: MonitorStatus?
     var distanceSinceClearKm: Int?
     var distanceWithLampKm: Int?
-    var storedCodes: [String]?
-    var pendingCodes: [String]?
+    /// Eine Karte je Steuergerät, ohne Köpfe eine einzige Gesamtabfrage.
+    var ecus: [ECUReport] = []
+}
+
+struct DiagnosticOutcome: Sendable {
+    var report: DiagnosticReport
+    /// Nur nach einem Löschbefehl gesetzt.
+    var clearResult: ClearCodesResult?
 }
 
 enum DiagnosticsError: Error, Sendable {
@@ -69,17 +75,26 @@ enum TroubleCodeCatalog {
 
 // MARK: - Ansicht
 
-/// Liest den Fehlerspeicher einmalig auf Knopfdruck. Es wird nichts gelöscht.
+/// Liest den Fehlerspeicher auf Knopfdruck. Gelöscht wird nur nach zwei Bestätigungen
+/// und nur bei stehendem Motor.
 struct DiagnosticsView: View {
     @Environment(TelemetryManager.self) private var manager
     @State private var report: DiagnosticReport?
     @State private var errorText: String?
-    @State private var isReading = false
+    @State private var clearResult: ClearCodesResult?
+    @State private var isBusy = false
+    @State private var isAskingToClear = false
+    @State private var isAskingAgain = false
+    @State private var openCards: Set<String> = []
 
     private var accent: Color { manager.config.accentColor }
 
     private var canRead: Bool {
-        manager.dataSourceMode == .obd2 && manager.adapterState.phase == .live && !isReading
+        manager.dataSourceMode == .obd2 && manager.adapterState.phase == .live && !isBusy
+    }
+
+    private var canClear: Bool {
+        manager.canClearTroubleCodes && !isBusy
     }
 
     var body: some View {
@@ -87,16 +102,44 @@ struct DiagnosticsView: View {
             readSection
             if let report {
                 statusSection(report)
+                ForEach(report.ecus) { ecu in
+                    ecuSection(ecu)
+                }
                 readinessSection(report)
-                codeSection("Gespeicherte Fehlercodes (Modus 03)", codes: report.storedCodes)
-                codeSection("Schwebende Fehlercodes (Modus 07)", codes: report.pendingCodes)
             }
+            clearSection
         }
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
         .navigationTitle("Diagnose")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { manager.setDiagnosticsScreen(visible: true) }
+        .onDisappear { manager.setDiagnosticsScreen(visible: false) }
+        .confirmationDialog(
+            "Fehlerspeicher löschen?",
+            isPresented: $isAskingToClear,
+            titleVisibility: .visible
+        ) {
+            Button("Weiter", role: .destructive) {
+                // Der erste Dialog muss erst geschlossen sein.
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    isAskingAgain = true
+                }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Wurde die Fehlerursache behoben? Sonst kommt der Fehler wieder. Gelöscht werden alle abgasrelevanten OBD2-Steuergeräte gleichzeitig (Motor, ggf. Getriebe), nicht ABS, Airbag oder Komfort.")
+        }
+        .alert("Letzte Warnung", isPresented: $isAskingAgain) {
+            Button("Jetzt löschen", role: .destructive) {
+                clear()
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Alle HU/AU-Readiness-Monitore (0101) werden zurückgesetzt und springen auf „Offen“. Bis sie wieder durchgelaufen sind, kann die Abgasuntersuchung scheitern. Das lässt sich nicht rückgängig machen.")
+        }
     }
 
     private var readSection: some View {
@@ -107,7 +150,7 @@ struct DiagnosticsView: View {
                 HStack {
                     Label("Fehlerspeicher auslesen", systemImage: "stethoscope")
                     Spacer()
-                    if isReading { ProgressView() }
+                    if isBusy { ProgressView() }
                 }
             }
             .disabled(!canRead)
@@ -123,7 +166,7 @@ struct DiagnosticsView: View {
                     .foregroundStyle(Theme.Colors.statusCritical)
             }
         } footer: {
-            Text("Nur lesend: Die App löscht keine Fehler. Die Live-Werte pausieren während der Abfrage kurz.")
+            Text("Auslesen ändert nichts am Fahrzeug. Die Live-Werte pausieren währenddessen kurz. Bei manchen Fahrzeugen antwortet über Standard-OBD2 nur das Motorsteuergerät (7E8).")
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -137,7 +180,7 @@ struct DiagnosticsView: View {
                             status.isMalfunctionLampOn ? Theme.Colors.statusCritical : Theme.Colors.statusNormal
                         )
                 }
-                LabeledContent("Anzahl laut Steuergerät", value: "\(status.storedCodeCount)")
+                LabeledContent("Anzahl laut Motorsteuergerät", value: "\(status.storedCodeCount)")
             } else {
                 LabeledContent("Motorkontrollleuchte", value: "keine Antwort")
             }
@@ -147,6 +190,67 @@ struct DiagnosticsView: View {
             Text("Status · \(report.date.formatted(date: .omitted, time: .shortened))")
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    private func ecuSection(_ ecu: ECUReport) -> some View {
+        Section(ecu.header.isEmpty ? ecu.name : "\(ecu.name) · \(ecu.header)") {
+            if ecu.codeCount > 0 {
+                DisclosureGroup(isExpanded: Binding(
+                    get: { openCards.contains(ecu.id) },
+                    set: { isOpen in
+                        if isOpen {
+                            openCards.insert(ecu.id)
+                        } else {
+                            openCards.remove(ecu.id)
+                        }
+                    }
+                )) {
+                    codeRows("Gespeichert (Mode 03)", codes: ecu.storedCodes)
+                    codeRows("Schwebend (Mode 07)", codes: ecu.pendingCodes)
+                } label: {
+                    Label("\(ecu.codeCount) Fehler", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.Colors.statusCritical)
+                }
+            } else if ecu.storedCodes != nil {
+                Label("Keine Fehler", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.Colors.statusNormal)
+                if ecu.pendingCodes == nil {
+                    note("Schwebende Codes (Mode 07): keine Antwort")
+                }
+            } else if ecu.pendingCodes != nil {
+                note("Keine schwebenden Codes. Gespeicherte Codes (Mode 03): keine Antwort")
+            } else {
+                note("Keine verwertbare Antwort auf die Fehlerabfrage")
+            }
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .dashFont(13)
+            .foregroundStyle(Theme.Colors.textSecondary)
+    }
+
+    @ViewBuilder
+    private func codeRows(_ title: String, codes: [String]?) -> some View {
+        Text(title)
+            .dashFont(13, .value)
+        if let codes {
+            if codes.isEmpty {
+                note("Keine")
+            }
+            ForEach(codes, id: \.self) { code in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(code)
+                        .dashFont(18, .value)
+                        .foregroundStyle(accent)
+                    note(TroubleCodeCatalog.description(for: code))
+                }
+            }
+        } else {
+            note("Keine Antwort")
+        }
     }
 
     private func readinessSection(_ report: DiagnosticReport) -> some View {
@@ -175,29 +279,55 @@ struct DiagnosticsView: View {
         .listRowBackground(Theme.Colors.card)
     }
 
-    private func codeSection(_ title: String, codes: [String]?) -> some View {
-        Section(title) {
-            if let codes {
-                if codes.isEmpty {
-                    Label("Keine Codes gemeldet", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.Colors.statusNormal)
-                }
-                ForEach(codes, id: \.self) { code in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(code)
-                            .dashFont(18, .value)
-                            .foregroundStyle(accent)
-                        Text(TroubleCodeCatalog.description(for: code))
-                            .dashFont(13)
-                            .foregroundStyle(Theme.Colors.textSecondary)
-                    }
-                }
-            } else {
-                Text("Keine Antwort vom Fahrzeug")
-                    .foregroundStyle(Theme.Colors.textSecondary)
+    private var clearSection: some View {
+        Section {
+            Button {
+                isAskingToClear = true
+            } label: {
+                Label("Fehlerspeicher löschen (Mode 04)", systemImage: "trash")
+                    .dashFont(16, .value)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(Theme.Colors.statusCritical, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(!canClear)
+            .opacity(canClear ? 1 : 0.35)
+            if !manager.canClearTroubleCodes {
+                note("Nur bei stehendem Motor (Zündung EIN, RPM = 0) mit verbundenem Adapter.")
+            }
+            if let clearResult {
+                Text(message(for: clearResult))
+                    .foregroundStyle(color(for: clearResult))
             }
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    private func message(for result: ClearCodesResult) -> String {
+        switch result {
+        case .cleared(let alsoRejected):
+            return alsoRejected
+                ? "Gelöscht, aber mindestens ein Steuergerät hat abgelehnt. Bitte die Karten prüfen."
+                : "Fehlerspeicher gelöscht. Der Stand oben wurde neu ausgelesen."
+        case .rejected:
+            return "Das Steuergerät hat das Löschen abgelehnt. Zündung EIN und Motor AUS prüfen."
+        case .noAnswer:
+            return "Keine Bestätigung erhalten. Die Karten oben zeigen den aktuellen Stand."
+        case .engineNotStopped:
+            return "Nicht gelöscht: Die Drehzahl war nicht sicher 0."
+        }
+    }
+
+    private func color(for result: ClearCodesResult) -> Color {
+        switch result {
+        case .cleared(let alsoRejected):
+            return alsoRejected ? Theme.Colors.statusCaution : Theme.Colors.statusNormal
+        case .rejected, .engineNotStopped:
+            return Theme.Colors.statusCritical
+        case .noAnswer:
+            return Theme.Colors.statusCaution
+        }
     }
 
     private func distanceText(_ kilometers: Int?) -> String {
@@ -205,14 +335,31 @@ struct DiagnosticsView: View {
     }
 
     private func read() {
-        isReading = true
+        perform { await manager.readDiagnostics() }
+    }
+
+    private func clear() {
+        // Der Motor kann während der Rückfragen gestartet worden sein.
+        guard manager.canClearTroubleCodes else {
+            clearResult = .engineNotStopped
+            return
+        }
+        perform { await manager.clearTroubleCodes() }
+    }
+
+    private func perform(
+        _ job: @escaping @MainActor () async -> Result<DiagnosticOutcome, DiagnosticsError>
+    ) {
+        isBusy = true
         errorText = nil
-        Task {
-            let result = await manager.readDiagnostics()
-            isReading = false
+        clearResult = nil
+        Task { @MainActor in
+            let result = await job()
+            isBusy = false
             switch result {
-            case .success(let newReport):
-                report = newReport
+            case .success(let outcome):
+                report = outcome.report
+                clearResult = outcome.clearResult
             case .failure(let error):
                 report = nil
                 errorText = error.message
