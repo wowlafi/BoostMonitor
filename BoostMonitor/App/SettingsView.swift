@@ -15,6 +15,8 @@ struct SettingsView: View {
                 extrasSection
                 carPlaySection
                 thresholdSection
+                alertSection
+                toolSection
                 systemSection
                 if manager.dataSourceMode == .obd2 {
                     adapterSection
@@ -442,6 +444,56 @@ struct SettingsView: View {
         } else {
             LabeledContent(title, value: "Aus")
         }
+    }
+
+    // MARK: Ton und Haptik
+
+    private var alertSection: some View {
+        @Bindable var alerts = manager.alerts
+
+        return Section {
+            Toggle("Warmfahr-Hinweis", isOn: $alerts.isWarmUpEnabled)
+                .tint(accent)
+            if alerts.isWarmUpEnabled {
+                Toggle("Zusätzlich Ansage „Öl warm“", isOn: $alerts.isSpeechEnabled)
+                    .tint(accent)
+            }
+            Toggle("Kritische Temperaturwarnung", isOn: $alerts.isCriticalEnabled)
+                .tint(accent)
+            Button("Test-Hinweis abspielen") {
+                alerts.playWarmUpHint()
+            }
+            Button("Test-Warnton abspielen") {
+                alerts.playCriticalWarning()
+            }
+            if let errorMessage = alerts.errorMessage {
+                Text(errorMessage)
+                    .foregroundStyle(Theme.Colors.statusCritical)
+            }
+        } header: {
+            Text("Ton & Haptik")
+        } footer: {
+            Text("Schwellen kommen aus dem aktiven Fahrzeug-Profil. Die kritische Warnung wiederholt sich frühestens nach 60 Sekunden. Haptik und Ton sind nur sicher, solange die App im Vordergrund ist.")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    // MARK: Werkzeuge
+
+    private var toolSection: some View {
+        Section("Aufzeichnung & Diagnose") {
+            NavigationLink {
+                RecordingView()
+            } label: {
+                Label("CSV-Aufzeichnung & Logs", systemImage: "record.circle")
+            }
+            NavigationLink {
+                DiagnosticsView()
+            } label: {
+                Label("Fehlercodes auslesen", systemImage: "stethoscope")
+            }
+        }
+        .listRowBackground(Theme.Colors.card)
     }
 
     // MARK: System und Quelle

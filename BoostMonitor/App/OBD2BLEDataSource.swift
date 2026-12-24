@@ -200,6 +200,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private static let customPause: TimeInterval = 60
     /// Abstand der trägen Standardwerte.
     private static let slowInterval: TimeInterval = 4
+    /// Abstand der zusätzlichen Sensoren (MAF, Drosselklappe, Zündung, Außentemperatur).
+    private static let bonusInterval: TimeInterval = 2
     private static let restoreIdentifier = "BoostMonitor.OBD2Central"
     private static let scanDuration: TimeInterval = 30
     private static let setupTimeout: TimeInterval = 15
@@ -265,6 +267,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var waitingSince = 0.0
     private var lastVehicleAttempt = 0.0
     private var standbyTimeouts = 0
+
+    // Diagnose
+    private var diagnosticsCompletion: ((Result<DiagnosticReport, DiagnosticsError>) -> Void)?
 
     init(configuration: OBD2Configuration = OBD2Configuration()) {
         self.configuration = configuration
@@ -337,6 +342,74 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             self.updateState { $0.clearDetection() }
             if self.state.phase == .live {
                 self.publishSensors()
+            }
+        }
+    }
+
+    // MARK: Diagnose (nur lesend)
+
+    /// Liest Fehlerspeicher und Zähler genau einmal. Die Abfrage läuft zwischen zwei
+    /// Durchläufen des Live-Betriebs, der danach weiterläuft.
+    func readDiagnostics() async -> Result<DiagnosticReport, DiagnosticsError> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.state.phase == .live else {
+                    continuation.resume(returning: .failure(.notReady))
+                    return
+                }
+                guard self.diagnosticsCompletion == nil else {
+                    continuation.resume(returning: .failure(.busy))
+                    return
+                }
+                self.diagnosticsCompletion = { continuation.resume(returning: $0) }
+            }
+        }
+    }
+
+    private func finishDiagnostics(_ result: Result<DiagnosticReport, DiagnosticsError>) {
+        let completion = diagnosticsCompletion
+        diagnosticsCompletion = nil
+        completion?(result)
+    }
+
+    /// Ausschließlich die Lese-Dienste 01, 03 und 07. Modus 04 (Löschen) wird nie gesendet.
+    private func performDiagnostics(completion: @escaping (DiagnosticReport) -> Void) {
+        var report = DiagnosticReport()
+        let isCAN = (6...9).contains(protocolNumber)
+
+        func query(_ request: String, then: @escaping ([[UInt8]]?) -> Void) {
+            sendRequest(request, timeout: 5) { response in
+                if case .data(let payloads) = response {
+                    then(payloads)
+                } else {
+                    then(nil)
+                }
+            }
+        }
+        func queryDistance(_ pid: UInt8, then: @escaping (Int?) -> Void) {
+            guard supportedPIDs.contains(pid) else {
+                then(nil)
+                return
+            }
+            query(String(format: "01%02X", Int(pid))) { payloads in
+                then(payloads.flatMap(OBD2HexParser.distanceKilometers))
+            }
+        }
+
+        query("0101") { status in
+            report.monitorStatus = status.flatMap(OBD2HexParser.monitorStatus)
+            query("03") { stored in
+                report.storedCodes = stored.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) }
+                query("07") { pending in
+                    report.pendingCodes = pending.map { OBD2HexParser.troubleCodes(in: $0, isCAN: isCAN) }
+                    queryDistance(0x31) { sinceClear in
+                        report.distanceSinceClearKm = sinceClear
+                        queryDistance(0x21) { withLamp in
+                            report.distanceWithLampKm = withLamp
+                            completion(report)
+                        }
+                    }
+                }
             }
         }
     }
@@ -423,6 +496,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         pausedUntil = [:]
         supportedPIDs = []
         silence = 0
+        finishDiagnostics(.failure(.interrupted))
     }
 
     /// Nach einem Abbruch darf nichts vom vorigen Fahrzeug stehen bleiben.
@@ -832,6 +906,11 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         case .speed: return .vehicleSpeed
         case .engineLoad: return .engineLoad
         case .railPressure: return .fuelRailPressure
+        case .gear: return nil
+        case .massAirFlow: return .massAirFlow
+        case .throttlePosition: return .throttlePosition
+        case .timingAdvance: return .timingAdvance
+        case .ambientTemp: return .ambientAirTemperature
         }
     }
 
@@ -885,7 +964,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 switch metric {
                 case .boost, .rpm: fastItems.append(item)
                 case .speed, .engineLoad, .railPressure, .intakeTemp: mediumItems.append(item)
-                case .oilPressure, .oilTemp, .coolantTemp, .voltage, .transmissionTemp: slowItems.append(item)
+                case .oilPressure, .oilTemp, .coolantTemp, .voltage, .transmissionTemp,
+                     .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp:
+                    slowItems.append(item)
                 }
             }
         }
@@ -923,6 +1004,13 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
 
     private func publishSensors() {
         func status(_ metric: TelemetryMetric) -> OBD2SensorStatus {
+            if metric == .gear {
+                return OBD2SensorStatus(
+                    title: "Gang (berechnet)",
+                    request: "010C ÷ 010D",
+                    isSupported: isSupported(.engineRPM) && isSupported(.vehicleSpeed)
+                )
+            }
             if let definition = customPID(for: metric),
                metric != .boost || configuration.preferCustomBoostPID || !isSupported(.manifoldPressure) {
                 return OBD2SensorStatus(
@@ -953,6 +1041,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
 
     private func waitForVehicle() {
         setPhase(.waitingForVehicle)
+        finishDiagnostics(.failure(.interrupted))
         values = [:]
         updateState { $0.isBoostAtSensorLimit = false }
         waitingSince = ProcessInfo.processInfo.systemUptime
@@ -995,8 +1084,15 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     // MARK: Live-Betrieb
 
     private func interval(of item: PollItem) -> TimeInterval {
-        if case .custom(let definition) = item { return definition.pollingIntervalSeconds }
-        return Self.slowInterval
+        switch item {
+        case .custom(let definition):
+            return definition.pollingIntervalSeconds
+        case .standard(.massAirFlow), .standard(.throttlePosition),
+             .standard(.timingAdvance), .standard(.ambientAirTemperature):
+            return Self.bonusInterval
+        case .standard, .adapterVoltage:
+            return Self.slowInterval
+        }
     }
 
     private func isPaused(_ item: PollItem, at now: TimeInterval) -> Bool {
@@ -1006,6 +1102,13 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// Ladedruck und Drehzahl in jedem Durchlauf, dazu reihum ein mittlerer Wert
     /// und höchstens ein fälliger träger Wert.
     private func runCycle() {
+        if diagnosticsCompletion != nil {
+            performDiagnostics { report in
+                self.finishDiagnostics(.success(report))
+                self.schedule(after: 0.05) { self.runCycle() }
+            }
+            return
+        }
         if isPlanOutdated {
             buildPlan()
             publishSensors()
@@ -1250,7 +1353,11 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             batteryVoltage: values[PollItem.adapterVoltage.key] ?? standard(.controlModuleVoltage),
             speed: standard(.vehicleSpeed),
             engineLoad: standard(.engineLoad),
-            railPressure: standard(.fuelRailPressure)
+            railPressure: standard(.fuelRailPressure),
+            massAirFlow: standard(.massAirFlow),
+            throttlePosition: standard(.throttlePosition),
+            timingAdvance: standard(.timingAdvance),
+            ambientTemperature: standard(.ambientAirTemperature)
         )
         for definition in configuration.activeCustomPIDs {
             guard let value = values[PollItem.custom(definition).key] else { continue }

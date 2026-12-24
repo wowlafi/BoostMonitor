@@ -50,7 +50,8 @@ targets:
         NSSupportsLiveActivitiesFrequentUpdates: true
         UIBackgroundModes:
           - bluetooth-central
-        NSBluetoothAlwaysUsageDescription: "BoostMonitor liest über Bluetooth die Live-Messwerte deines Fahrzeugs aus."
+          - audio
+        NSBluetoothAlwaysUsageDescription: "PurrSpec liest über Bluetooth die Live-Messwerte deines Fahrzeugs aus."
     settings:
       base:
         PRODUCT_NAME: BoostMonitor

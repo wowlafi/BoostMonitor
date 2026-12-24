@@ -366,6 +366,12 @@ final class TelemetryManager {
     /// Fahrzeug-Profile. Alle Skalen, Schwellen und Sonder-PIDs stehen dort.
     let profileStore: VehicleProfileStore
 
+    /// CSV-Aufzeichnung der Live-Werte.
+    let logger = CSVDataLogger()
+
+    /// Ton- und Haptik-Hinweise.
+    let alerts = AlertFeedbackManager()
+
     /// Kurze Meldung nach einem automatischen Profilwechsel.
     private(set) var profileNotice: String?
 
@@ -423,6 +429,8 @@ final class TelemetryManager {
             guard dataSourceMode != oldValue else { return }
             UserDefaults.standard.set(dataSourceMode.rawValue, forKey: SettingsKey.dataSourceMode)
             stop()
+            // Eine Aufzeichnung endet beim Wechsel der Quelle.
+            if logger.isRecording { toggleRecording() }
             obd2Source.stopScan()
             // Simulierte und echte Werte dürfen sich nicht vermischen.
             clearMeasurements()
@@ -440,6 +448,9 @@ final class TelemetryManager {
 
     // Datenverarbeitung
     @ObservationIgnored private var smoother = TelemetrySmoother()
+    @ObservationIgnored private var gearEstimator = GearEstimator()
+    /// Der Profil-Editor braucht Drehzahl und Tempo zum Kalibrieren der Gänge.
+    @ObservationIgnored private var isCalibratingGears = false
     @ObservationIgnored private var warningEvaluator = WarningEvaluator()
     @ObservationIgnored private var settingsSyncTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
@@ -467,6 +478,9 @@ final class TelemetryManager {
         saveDashboardConfig()
         profileStore.onActiveProfileChange = { [weak self] switched in
             self?.activeProfileDidChange(switched: switched)
+        }
+        alerts.onSettingsChange = { [weak self] in
+            self?.updatePolling()
         }
         updatePolling()
         adoptExistingActivities()
@@ -586,10 +600,12 @@ final class TelemetryManager {
             history.clear()
             smoother = TelemetrySmoother()
             current = nil
+            alerts.resetWarmUp()
             adapterState.clearDetection()
             obd2Source.resetDetection()
         }
         updatePolling()
+        gearEstimator.reset()
         warningEvaluator = WarningEvaluator(limits: active.limits)
         warning = .none
         if isRunning, connection.isConnected, let current {
@@ -612,6 +628,22 @@ final class TelemetryManager {
         if shown.showWarmUpBadge, active.limits.warmUpOilTempC != nil {
             needed.insert(.oilTemp)
         }
+        // Ton-Hinweise brauchen ihre Temperaturen, auch wenn diese ausgeblendet sind.
+        if alerts.isWarmUpEnabled, active.limits.warmUpOilTempC != nil {
+            needed.insert(.oilTemp)
+        }
+        if alerts.isCriticalEnabled {
+            if active.limits.oilTempCriticalC != nil { needed.insert(.oilTemp) }
+            if active.limits.coolantTempCriticalC != nil { needed.insert(.coolantTemp) }
+        }
+        // Während einer Aufzeichnung werden auch die Zusatz-Sensoren mitgeschrieben.
+        if logger.isRecording {
+            needed.formUnion(TelemetryMetric.bonusSensors)
+            if !active.gearRatios.isEmpty { needed.insert(.gear) }
+        }
+        if needed.contains(.gear) || isCalibratingGears {
+            needed.formUnion([.rpm, .speed])
+        }
         // Spannungs- und Öldruckwarnung hängen davon ab, ob der Motor läuft.
         if needed.contains(.voltage) || needed.contains(.oilPressure) {
             needed.insert(.rpm)
@@ -622,6 +654,34 @@ final class TelemetryManager {
             ambientFallbackBar: active.ambientPressureFallbackBar,
             neededMetrics: needed
         ))
+    }
+
+    // MARK: Aufzeichnung, Gang und Diagnose
+
+    func toggleRecording() {
+        if logger.isRecording {
+            logger.stop()
+        } else {
+            logger.start()
+        }
+        updatePolling()
+    }
+
+    func setGearCalibration(active: Bool) {
+        isCalibratingGears = active
+        updatePolling()
+    }
+
+    /// Aktuelle U/min pro km/h, `nil` im Stand oder ohne Daten.
+    var currentGearRatio: Double? {
+        guard let live = liveData, let rpm = live.engineRPM, let speed = live.speed,
+              rpm >= GearEstimator.minimumRPM, speed >= GearEstimator.minimumSpeed else { return nil }
+        return rpm / speed
+    }
+
+    func readDiagnostics() async -> Result<DiagnosticReport, DiagnosticsError> {
+        guard dataSourceMode == .obd2, isRunning else { return .failure(.notReady) }
+        return await obd2Source.readDiagnostics()
     }
 
     private func vehicleIdentified(_ vin: String) {
@@ -746,6 +806,8 @@ final class TelemetryManager {
     func start(source: any TelemetryDataSource) {
         streamTask?.cancel()
         smoother = TelemetrySmoother()
+        gearEstimator.reset()
+        alerts.resetWarmUp()
         warningEvaluator = WarningEvaluator(limits: profile.limits)
         history.clear()
         warning = .none
@@ -770,6 +832,8 @@ final class TelemetryManager {
         isRunning = false
         connection = .disconnected
         warning = .none
+        logger.flush()
+        alerts.resetWarmUp()
         updateLiveActivity(force: true)
     }
 
@@ -799,6 +863,9 @@ final class TelemetryManager {
         case .disconnected(let reason):
             connection.isConnected = false
             warning = .none
+            gearEstimator.reset()
+            alerts.resetWarmUp()
+            logger.flush()
             if let reason {
                 errorMessage = reason
             }
@@ -809,6 +876,18 @@ final class TelemetryManager {
     private func process(_ raw: CarTelemetryData) {
         guard raw.isValid else { return }
 
+        var raw = raw
+        let active = profile
+        raw.gear = gearEstimator.update(
+            rpm: raw.engineRPM,
+            speed: raw.speed,
+            ratios: active.gearRatios,
+            tolerancePercent: active.gearTolerancePercent,
+            at: raw.timestamp
+        )
+        // Protokolliert werden die ungeglätteten Werte.
+        logger.append(raw, profile: active.name, isSimulated: connection.isSimulated)
+
         let smoothed = smoother.smooth(raw)
         let newWarning = warningEvaluator.evaluate(smoothed)
         let levelChanged = newWarning.level != warning.level
@@ -817,6 +896,7 @@ final class TelemetryManager {
         current = smoothed
         peaks.include(smoothed)
         history.append(smoothed)
+        alerts.evaluate(smoothed, limits: active.limits)
         if newWarning != warning {
             warning = newWarning
         }

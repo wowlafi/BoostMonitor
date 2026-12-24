@@ -4,6 +4,8 @@ import SwiftUI
 
 struct DashboardView: View {
     @Environment(TelemetryManager.self) private var manager
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isShowingRecording = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -19,6 +21,46 @@ struct DashboardView: View {
         .background(Theme.Colors.background.ignoresSafeArea())
         .overlay(alignment: .top) { notice }
         .animation(.easeInOut(duration: 0.25), value: manager.profileNotice)
+        .sheet(isPresented: $isShowingRecording) {
+            NavigationStack {
+                RecordingView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Fertig") { isShowingRecording = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { manager.logger.flush() }
+        }
+    }
+
+    /// Öffnet die Übersicht der Aufzeichnungen, während der Aufnahme mit Laufzeit.
+    private var logChip: some View {
+        Button {
+            isShowingRecording = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "list.bullet.rectangle")
+                if manager.logger.isRecording, let start = manager.logger.startDate {
+                    Text(start, style: .timer)
+                        .monospacedDigit()
+                        .frame(maxWidth: 70)
+                        .foregroundStyle(Theme.Colors.statusCritical)
+                } else {
+                    Text("Logs")
+                }
+            }
+            .dashFont(13)
+            .foregroundStyle(Theme.Colors.textPrimary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.Colors.card, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Aufzeichnungen")
     }
 
     // MARK: Fahrzeug-Profil
@@ -88,7 +130,10 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 12) {
                 shiftLight
-                profileChip
+                HStack(spacing: 8) {
+                    profileChip
+                    logChip
+                }
                 header
                 messages
                 warmUpBadge
@@ -135,7 +180,10 @@ struct DashboardView: View {
     private var landscapeLayout: some View {
         VStack(spacing: 6) {
             shiftLight
-            profileChip
+            HStack(spacing: 8) {
+                profileChip
+                logChip
+            }
             messages
             landscapeContent
                 .frame(maxHeight: .infinity)
@@ -419,6 +467,15 @@ struct DashboardView: View {
             }
             .disabled(manager.peaks.isEmpty)
             .opacity(manager.peaks.isEmpty ? 0.4 : 1)
+            ControlButton(
+                title: manager.logger.isRecording ? "Stopp Log" : "Aufnahme",
+                systemImage: manager.logger.isRecording ? "stop.circle.fill" : "record.circle",
+                isActive: manager.logger.isRecording,
+                accent: Theme.Colors.statusCritical,
+                compact: compact
+            ) {
+                manager.toggleRecording()
+            }
         }
     }
 }

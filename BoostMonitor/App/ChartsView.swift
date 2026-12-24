@@ -95,7 +95,8 @@ struct ChartsView: View {
         case .rpm: return limits.rpmWarningRpm
         case .intakeTemp: return limits.intakeTempCautionC
         case .voltage: return limits.voltageLowRunningV
-        case .speed, .engineLoad, .railPressure: return nil
+        case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
+             .timingAdvance, .ambientTemp: return nil
         }
     }
 

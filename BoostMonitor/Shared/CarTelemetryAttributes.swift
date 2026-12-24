@@ -40,6 +40,12 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
         var transmissionTemperature: Double? = nil
         /// Kurzname des aktiven Fahrzeug-Profils, höchstens 16 Zeichen.
         var profileName: String? = nil
+
+        var gear: Double? = nil
+        var massAirFlow: Double? = nil
+        var throttlePosition: Double? = nil
+        var timingAdvance: Double? = nil
+        var ambientTemperature: Double? = nil
     }
 
     /// Bleibt für die gesamte Laufzeit der Live Activity gleich.
@@ -81,6 +87,11 @@ extension CarTelemetryAttributes.ContentState {
         railPressure = try? container.decode(Double.self, forKey: .railPressure)
         transmissionTemperature = try? container.decode(Double.self, forKey: .transmissionTemperature)
         profileName = try? container.decode(String.self, forKey: .profileName)
+        gear = try? container.decode(Double.self, forKey: .gear)
+        massAirFlow = try? container.decode(Double.self, forKey: .massAirFlow)
+        throttlePosition = try? container.decode(Double.self, forKey: .throttlePosition)
+        timingAdvance = try? container.decode(Double.self, forKey: .timingAdvance)
+        ambientTemperature = try? container.decode(Double.self, forKey: .ambientTemperature)
     }
 
     init(
@@ -117,7 +128,12 @@ extension CarTelemetryAttributes.ContentState {
             engineLoad: data.engineLoad,
             railPressure: data.railPressure,
             transmissionTemperature: data.transmissionTemperature,
-            profileName: profileName.map { String($0.prefix(16)) }
+            profileName: profileName.map { String($0.prefix(16)) },
+            gear: data.gear,
+            massAirFlow: data.massAirFlow,
+            throttlePosition: data.throttlePosition,
+            timingAdvance: data.timingAdvance,
+            ambientTemperature: data.ambientTemperature
         )
     }
 
@@ -135,6 +151,11 @@ extension CarTelemetryAttributes.ContentState {
         case .engineLoad: return engineLoad
         case .railPressure: return railPressure
         case .transmissionTemp: return transmissionTemperature
+        case .gear: return gear
+        case .massAirFlow: return massAirFlow
+        case .throttlePosition: return throttlePosition
+        case .timingAdvance: return timingAdvance
+        case .ambientTemp: return ambientTemperature
         }
     }
 

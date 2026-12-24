@@ -172,7 +172,7 @@ private struct TelemetryDisplay {
     /// das Fahrzeug nicht liefert, "n/a".
     func valueText(_ metric: TelemetryMetric) -> String {
         guard hasLiveData else { return "––" }
-        guard let value = state.value(for: metric) else { return "n/a" }
+        guard let value = state.value(for: metric) else { return metric == .gear ? "—" : "n/a" }
         return state.displaySettings.formattedValue(value, for: metric)
     }
 
@@ -319,7 +319,8 @@ private struct LockScreenView: View {
         let chosen = display.state.carPlayMetrics
         // Weitere Werte nur, wenn sie wirklich geliefert werden.
         let others = TelemetryMetric.allCases.filter {
-            !chosen.contains($0) && display.state.value(for: $0) != nil
+            !chosen.contains($0) && !TelemetryMetric.addedInPhase5.contains($0)
+                && display.state.value(for: $0) != nil
         }
         let shown = Array((chosen + others).prefix(6))
         return [Array(shown.prefix(3)), Array(shown.dropFirst(3))].filter { !$0.isEmpty }

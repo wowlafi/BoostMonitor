@@ -22,6 +22,7 @@ struct VehicleProfileEditorView: View {
             scaleSection
             temperatureScaleSection
             shiftLightSection
+            gearSection
             temperatureLimitSection
             otherLimitSection
             obdSection
@@ -38,6 +39,8 @@ struct VehicleProfileEditorView: View {
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(draft.name.isEmpty ? "Fahrzeug" : draft.name)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { manager.setGearCalibration(active: true) }
+        .onDisappear { manager.setGearCalibration(active: false) }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Sichern") {
@@ -135,6 +138,50 @@ struct VehicleProfileEditorView: View {
             NumberRow("Bei Ladedruck: blinken ab (bar)", value: $draft.scales.shiftLightBoostMaxBar)
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    // MARK: Gänge
+
+    private var gearSection: some View {
+        let ratio = manager.currentGearRatio
+
+        return Section {
+            LabeledContent("Aktuell (U/min pro km/h)") {
+                Text(ratio.map { TelemetryMetric.format($0, digits: 1) } ?? "––")
+                    .monospacedDigit()
+            }
+            ForEach(Array(VehicleProfile.gearNumbers), id: \.self) { gear in
+                VStack(alignment: .leading, spacing: 6) {
+                    OptionalNumberRow("Gang \(gear)", value: gearRatio(gear))
+                    Button("Gang \(gear) übernehmen") {
+                        if let current = manager.currentGearRatio {
+                            draft.gearRatios[gear] = (current * 10).rounded() / 10
+                        }
+                    }
+                    // Ohne eigenen Stil würde ein Tipp auf die Zeile den Wert übernehmen.
+                    .buttonStyle(.borderless)
+                    .disabled(ratio == nil)
+                }
+            }
+            NumberRow("Toleranz (± %)", value: $draft.gearTolerancePercent)
+            if !draft.gearRatios.isEmpty {
+                Button("Alle Gänge löschen", role: .destructive) {
+                    draft.gearRatios = [:]
+                }
+            }
+        } header: {
+            Text("Gang-Erkennung")
+        } footer: {
+            Text("Beim Fahren im konstanten Gang mit eingekuppeltem Motor übernehmen, am besten durch den Beifahrer. Danach „Sichern“. Leere Gänge werden nie angezeigt. Den Wert „Gang“ unter „Sichtbare Werte“ einschalten.")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    private func gearRatio(_ gear: Int) -> Binding<Double?> {
+        Binding(
+            get: { draft.gearRatios[gear] },
+            set: { draft.gearRatios[gear] = $0 }
+        )
     }
 
     // MARK: Warnschwellen
@@ -416,7 +463,7 @@ private struct CustomPIDEditorView: View {
         Section {
             TextField("Name", text: $definition.name)
             Picker("Zielwert", selection: $definition.targetMetric) {
-                ForEach(TelemetryMetric.allCases) { metric in
+                ForEach(TelemetryMetric.allCases.filter { $0 != .gear }) { metric in
                     Text(metric.title).tag(metric)
                 }
             }
@@ -542,6 +589,13 @@ private struct OptionalNumberRow: View {
         }
         .onAppear {
             text = value.map { Self.format($0) } ?? ""
+        }
+        .onChange(of: value) { _, newValue in
+            // Von außen gesetzte Werte anzeigen, ohne die laufende Eingabe zu stören.
+            let typed = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+            if typed != newValue {
+                text = newValue.map { Self.format($0) } ?? ""
+            }
         }
         .onChange(of: text) { _, newText in
             let trimmed = newText.trimmingCharacters(in: .whitespaces)

@@ -434,7 +434,8 @@ struct DisplaySettings: Codable, Hashable, Sendable {
 
     /// Umgerechneter Zahlenwert ohne Einheit, zum Beispiel "1,25".
     func formattedValue(_ value: Double, for metric: TelemetryMetric) -> String {
-        TelemetryMetric.format(converted(value, for: metric), digits: fractionDigits(for: metric))
+        if metric == .gear { return TelemetryMetric.gearText(value) }
+        return TelemetryMetric.format(converted(value, for: metric), digits: fractionDigits(for: metric))
     }
 
     /// Umgerechneter Zahlenwert mit Einheit, zum Beispiel "18,1 psi".

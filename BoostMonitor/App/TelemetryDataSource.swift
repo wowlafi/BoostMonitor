@@ -240,7 +240,11 @@ private struct EngineSimulation {
             speed: speed,
             engineLoad: engineLoad,
             railPressure: railPressure,
-            transmissionTemperature: transmissionTemperature
+            transmissionTemperature: transmissionTemperature,
+            massAirFlow: max(rpm * (0.15 + load) / 40 + Self.noise(0.5), 0),
+            throttlePosition: min(max(load * 90 + 10 + Self.noise(1), 0), 100),
+            timingAdvance: 30 - load * 18 + Self.noise(0.5),
+            ambientTemperature: Self.ambientTemperature + Self.noise(0.1)
         )
     }
 

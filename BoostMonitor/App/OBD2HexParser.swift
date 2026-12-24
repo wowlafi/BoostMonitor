@@ -14,6 +14,10 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
     case ambientPressure = 0x33
     case controlModuleVoltage = 0x42
     case oilTemperature = 0x5C
+    case timingAdvance = 0x0E
+    case massAirFlow = 0x10
+    case throttlePosition = 0x11
+    case ambientAirTemperature = 0x46
 
     /// Befehl für den Adapter, zum Beispiel "010B".
     var request: String {
@@ -22,9 +26,10 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
 
     var byteCount: Int {
         switch self {
-        case .engineRPM, .controlModuleVoltage, .fuelRailPressure: return 2
+        case .engineRPM, .controlModuleVoltage, .fuelRailPressure, .massAirFlow: return 2
         case .coolantTemperature, .manifoldPressure, .intakeAirTemperature,
-             .ambientPressure, .oilTemperature, .engineLoad, .vehicleSpeed: return 1
+             .ambientPressure, .oilTemperature, .engineLoad, .vehicleSpeed,
+             .timingAdvance, .throttlePosition, .ambientAirTemperature: return 1
         }
     }
 
@@ -35,7 +40,7 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
         let a = Double(first)
 
         switch self {
-        case .coolantTemperature, .intakeAirTemperature, .oilTemperature:
+        case .coolantTemperature, .intakeAirTemperature, .oilTemperature, .ambientAirTemperature:
             // 0x00 (-40 °C) und 0xFF (215 °C) melden Steuergeräte ohne echten Sensor.
             guard first != 0x00, first != 0xFF else { return nil }
             return a - 40
@@ -43,8 +48,13 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
             return first == 0 ? nil : a
         case .vehicleSpeed:
             return a
-        case .engineLoad:
+        case .engineLoad, .throttlePosition:
             return a * 100 / 255
+        case .timingAdvance:
+            return a / 2 - 64
+        case .massAirFlow:
+            let raw = a * 256 + Double(bytes[1])
+            return raw >= 65_535 ? nil : raw / 100
         case .fuelRailPressure:
             // Rohwert × 10 kPa, das sind Rohwert × 0,1 bar.
             let raw = a * 256 + Double(bytes[1])
@@ -299,6 +309,79 @@ enum OBD2HexParser {
             }
         }
         return nil
+    }
+}
+
+// MARK: - Diagnose (nur lesend)
+
+/// Inhalt von PID 0101.
+struct MonitorStatus: Equatable, Sendable {
+    /// Motorkontrollleuchte (MIL) an.
+    let isMalfunctionLampOn: Bool
+    /// Anzahl gespeicherter emissionsrelevanter Fehlercodes.
+    let storedCodeCount: Int
+}
+
+extension OBD2HexParser {
+    /// Mehrere Steuergeräte: Leuchte an, sobald eines sie meldet, Anzahlen werden addiert.
+    static func monitorStatus(in payloads: [[UInt8]]) -> MonitorStatus? {
+        let statusBytes = payloads.compactMap(\.first)
+        guard !statusBytes.isEmpty else { return nil }
+        return MonitorStatus(
+            isMalfunctionLampOn: statusBytes.contains { $0 & 0x80 != 0 },
+            storedCodeCount: statusBytes.reduce(0) { $0 + Int($1 & 0x7F) }
+        )
+    }
+
+    /// Kilometerstand aus PID 0121 oder 0131: 256 × A + B.
+    static func distanceKilometers(in payloads: [[UInt8]]) -> Int? {
+        payloads.compactMap { payload -> Int? in
+            guard payload.count >= 2 else { return nil }
+            return Int(payload[0]) * 256 + Int(payload[1])
+        }.max()
+    }
+
+    /// Fehlercodes aus den Antworten auf Modus 03 oder 07 (ohne das führende 43 bzw. 47).
+    /// Auf CAN steht vor den Codes ihre Anzahl, ältere Protokolle senden direkt Codepaare.
+    static func troubleCodes(in payloads: [[UInt8]], isCAN: Bool) -> [String] {
+        var result: [String] = []
+        for payload in payloads {
+            var bytes = payload[...]
+            var limit = Int.max
+            if isCAN {
+                guard let count = bytes.first else { continue }
+                limit = Int(count)
+                bytes = bytes.dropFirst()
+            }
+            let values = Array(bytes)
+            var taken = 0
+            var index = 0
+            while index + 1 < values.count, taken < limit {
+                let high = values[index]
+                let low = values[index + 1]
+                index += 2
+                // 00 00 sind Füllbytes.
+                if high == 0, low == 0 { continue }
+                taken += 1
+                let code = troubleCode(high, low)
+                if !result.contains(code) {
+                    result.append(code)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Zwei Bytes nach SAE J2012, zum Beispiel 0x01 0x71 = "P0171".
+    static func troubleCode(_ high: UInt8, _ low: UInt8) -> String {
+        let letter: String
+        switch high >> 6 {
+        case 0: letter = "P"
+        case 1: letter = "C"
+        case 2: letter = "B"
+        default: letter = "U"
+        }
+        return letter + String(format: "%X%X%02X", Int((high >> 4) & 0x03), Int(high & 0x0F), Int(low))
     }
 }
 

@@ -28,6 +28,16 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var railPressure: Double? = nil
     /// Getriebeöltemperatur in °C, nur über Sonder-PID.
     var transmissionTemperature: Double? = nil
+    /// Berechneter Gang, 0 = Leerlauf.
+    var gear: Double? = nil
+    /// Luftmasse in g/s.
+    var massAirFlow: Double? = nil
+    /// Drosselklappenstellung in Prozent.
+    var throttlePosition: Double? = nil
+    /// Zündzeitpunkt in Grad vor OT.
+    var timingAdvance: Double? = nil
+    /// Außentemperatur in °C.
+    var ambientTemperature: Double? = nil
 
     subscript(metric: TelemetryMetric) -> Double? {
         get {
@@ -43,6 +53,11 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .engineLoad: return engineLoad
             case .railPressure: return railPressure
             case .transmissionTemp: return transmissionTemperature
+            case .gear: return gear
+            case .massAirFlow: return massAirFlow
+            case .throttlePosition: return throttlePosition
+            case .timingAdvance: return timingAdvance
+            case .ambientTemp: return ambientTemperature
             }
         }
         set {
@@ -58,6 +73,11 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .engineLoad: engineLoad = newValue
             case .railPressure: railPressure = newValue
             case .transmissionTemp: transmissionTemperature = newValue
+            case .gear: gear = newValue
+            case .massAirFlow: massAirFlow = newValue
+            case .throttlePosition: throttlePosition = newValue
+            case .timingAdvance: timingAdvance = newValue
+            case .ambientTemp: ambientTemperature = newValue
             }
         }
     }

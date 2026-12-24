@@ -81,7 +81,7 @@ extension TelemetryManager {
             metric: metric,
             unit: settings.unitSymbol(for: metric),
             // "––" = gerade keine Daten, "n/a" = vom Fahrzeug nicht unterstützt.
-            valueText: value.map { settings.formattedValue($0, for: metric) } ?? (live == nil ? "––" : "n/a"),
+            valueText: value.map { settings.formattedValue($0, for: metric) } ?? (live == nil ? "––" : (metric == .gear ? "—" : "n/a")),
             minimumText: peak.map { settings.formattedValue($0.minimum, for: metric) } ?? "––",
             maximumText: peak.map { settings.formattedValue($0.maximum, for: metric) } ?? "––",
             value: value.map { settings.converted($0, for: metric) },
@@ -152,7 +152,8 @@ extension TelemetryManager {
                 zones.append(GaugeZone(from: critical, to: scale.maximum, color: Theme.Colors.statusCritical))
             }
             return zones
-        case .speed, .engineLoad, .railPressure:
+        case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
+             .timingAdvance, .ambientTemp:
             return []
         }
     }

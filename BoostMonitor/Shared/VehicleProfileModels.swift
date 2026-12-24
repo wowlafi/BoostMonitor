@@ -89,6 +89,11 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         case .speed: return 0...450
         case .engineLoad: return 0...100.5
         case .railPressure: return 0...3_500
+        case .gear: return 0...10
+        case .massAirFlow: return 0...700
+        case .throttlePosition: return 0...100.5
+        case .timingAdvance: return -64...64
+        case .ambientTemp: return -60...80
         }
     }
 
@@ -110,9 +115,9 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? container.decode(UUID.self, forKey: .id)) ?? id
         name = (try? container.decode(String.self, forKey: .name)) ?? name
-        // Ohne gültige Zielgröße darf der Wert nirgends landen.
+        // Ohne gültige Zielgröße darf der Wert nirgends landen. Der Gang wird immer berechnet.
         if let metric = (try? container.decode(String.self, forKey: .targetMetric))
-            .flatMap(TelemetryMetric.init(rawValue:)) {
+            .flatMap(TelemetryMetric.init(rawValue:)), metric != .gear {
             targetMetric = metric
             isEnabled = (try? container.decode(Bool.self, forKey: .isEnabled)) ?? true
         } else {
@@ -341,6 +346,14 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
     /// Gilt nur, wenn `usesOwnLayout` an ist.
     var layout: MetricLayout?
 
+    static let defaultGearTolerancePercent = 12.0
+    static let gearNumbers: ClosedRange<Int> = 1...8
+
+    /// U/min pro km/h je Gang. Leer = noch nicht kalibriert, dann wird kein Gang geraten.
+    var gearRatios: [Int: Double] = [:]
+    /// Erlaubte Abweichung vom gespeicherten Verhältnis in Prozent.
+    var gearTolerancePercent = VehicleProfile.defaultGearTolerancePercent
+
     init(name: String = "Standard") {
         self.name = name
     }
@@ -368,13 +381,19 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         result.ambientPressureFallbackBar = ambientPressureFallbackBar.isFinite
             ? min(max(ambientPressureFallbackBar, 0.5), 1.15)
             : 1.013
+        result.gearRatios = gearRatios.filter { gear, ratio in
+            Self.gearNumbers.contains(gear) && ratio.isFinite && (5...500).contains(ratio)
+        }
+        result.gearTolerancePercent = gearTolerancePercent.isFinite
+            ? min(max(gearTolerancePercent, 3), 30)
+            : Self.defaultGearTolerancePercent
         return result
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, notes, fuelType, linkedVIN, linkedAdapterIdentifier, resetPeaksOnSwitch
         case scales, limits, ambientPressureFallbackBar, preferCustomBoostPID, customPIDs
-        case usesOwnLayout, layout
+        case usesOwnLayout, layout, gearRatios, gearTolerancePercent
     }
 
     /// Fehlende Einträge erhalten den Standard. Nur der Name ist Pflicht, damit
@@ -396,6 +415,9 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         customPIDs = (try? container.decode([CustomPIDDefinition].self, forKey: .customPIDs)) ?? []
         usesOwnLayout = (try? container.decode(Bool.self, forKey: .usesOwnLayout)) ?? false
         layout = try? container.decode(MetricLayout.self, forKey: .layout)
+        gearRatios = (try? container.decodeIfPresent([Int: Double].self, forKey: .gearRatios)) ?? [:]
+        gearTolerancePercent = (try? container.decodeIfPresent(Double.self, forKey: .gearTolerancePercent))
+            ?? Self.defaultGearTolerancePercent
     }
 }
 
@@ -496,6 +518,8 @@ extension VehicleProfile {
         case .engineLoad: return 0...100
         case .railPressure: return 0...s.railPressureMaxBar
         case .transmissionTemp: return s.transmissionTempMinC...s.transmissionTempMaxC
+        case .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp:
+            return metric.valueRange
         }
     }
 

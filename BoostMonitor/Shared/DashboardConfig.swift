@@ -66,9 +66,27 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case engineLoad
     case railPressure
     case transmissionTemp
+    /// Aus Drehzahl und Geschwindigkeit berechnet, 0 = Leerlauf ("N").
+    case gear
+    case massAirFlow
+    case throttlePosition
+    case timingAdvance
+    case ambientTemp
 
     /// In Phase 4.5 neu. Sie sind zunächst ausgeblendet, damit bestehende Layouts gleich bleiben.
     static let addedInPhase45: Set<TelemetryMetric> = [.speed, .engineLoad, .railPressure, .transmissionTemp]
+
+    /// In Phase 5 neu, ebenfalls zunächst ausgeblendet.
+    static let addedInPhase5: Set<TelemetryMetric> = [
+        .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp
+    ]
+
+    /// Alle nachträglich ergänzten Werte. Gespeicherte Layouts, die sie noch nicht kennen,
+    /// blenden sie aus.
+    static var addedLater: Set<TelemetryMetric> { addedInPhase45.union(addedInPhase5) }
+
+    /// Die vier zusätzlichen Standard-PIDs.
+    static let bonusSensors: Set<TelemetryMetric> = [.massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp]
 
     var id: String { rawValue }
 
@@ -162,6 +180,47 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
                 alternateScale: MetricScale(100, 320, step: 40, minor: 4),
                 smoothingWindow: 4
             )
+        case .gear:
+            return MetricSpec(
+                title: "Gang", shortLabel: "GANG", symbolName: "gearshift.layout.sixspeed",
+                unit: "", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 8, step: 1, minor: 1),
+                alternateScale: nil,
+                // Gänge dürfen nie gemittelt werden.
+                smoothingWindow: 1
+            )
+        case .massAirFlow:
+            return MetricSpec(
+                title: "Luftmasse", shortLabel: "MAF", symbolName: "aqi.medium",
+                unit: "g/s", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(0, 300, step: 50, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .throttlePosition:
+            return MetricSpec(
+                title: "Drosselklappe", shortLabel: "DK", symbolName: "pedal.accelerator",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 100, step: 20, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .timingAdvance:
+            return MetricSpec(
+                title: "Zündung vor OT", shortLabel: "ZZP", symbolName: "bolt.fill",
+                unit: "°", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(-20, 60, step: 20, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .ambientTemp:
+            return MetricSpec(
+                title: "Außentemperatur", shortLabel: "AUSSEN", symbolName: "thermometer.sun",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(-20, 50, step: 10, minor: 5),
+                alternateScale: MetricScale(0, 120, step: 20, minor: 4),
+                smoothingWindow: 4
+            )
         }
     }
 
@@ -175,7 +234,13 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 
     /// Zahlenwert ohne Einheit, zum Beispiel "1,25".
     func formattedValue(_ value: Double) -> String {
-        Self.format(value, digits: fractionDigits)
+        self == .gear ? Self.gearText(value) : Self.format(value, digits: fractionDigits)
+    }
+
+    /// "N" für den Leerlauf, sonst die Gangnummer.
+    static func gearText(_ value: Double) -> String {
+        guard value.isFinite, value >= 0.5, value < 20 else { return "N" }
+        return String(Int(value.rounded()))
     }
 
     /// Zahlenwert mit Einheit, zum Beispiel "1,25 bar".
@@ -270,7 +335,9 @@ struct MetricLayout: Codable, Hashable, Sendable {
             order.append(metric)
         }
         metricOrder = order
+        // Werte, die das gespeicherte Layout noch nicht kannte, bleiben ausgeblendet.
         let hidden = Set(read(.hiddenMetrics))
+            .union(TelemetryMetric.addedLater.subtracting(read(.metricOrder)))
         hiddenMetrics = hidden.count < order.count ? hidden : []
         primaryMetric = (try? container.decode(TelemetryMetric.self, forKey: .primaryMetric)) ?? .boost
         secondaryMetric = (try? container.decode(TelemetryMetric.self, forKey: .secondaryMetric)) ?? .rpm
@@ -298,7 +365,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     var layout: DashboardLayoutPreset = .classic
     private(set) var metricOrder: [TelemetryMetric] = TelemetryMetric.allCases
     /// Gespeichert werden die ausgeblendeten Werte, damit neue Sensoren sofort sichtbar sind.
-    private(set) var hiddenMetrics: Set<TelemetryMetric> = TelemetryMetric.addedInPhase45
+    private(set) var hiddenMetrics: Set<TelemetryMetric> = TelemetryMetric.addedLater
     private(set) var primaryMetric: TelemetryMetric = .boost
     private(set) var secondaryMetric: TelemetryMetric = .oilPressure
     private(set) var chartMetrics: Set<TelemetryMetric> = [.boost, .oilTemp]
@@ -495,7 +562,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         if let stored = readMetrics(.hiddenMetrics) {
             // Werte, die die gespeicherte Konfiguration noch nicht kannte, bleiben ausgeblendet.
             let known = Set(readMetrics(.metricOrder) ?? [])
-            let hidden = Set(stored).union(TelemetryMetric.addedInPhase45.subtracting(known))
+            let hidden = Set(stored).union(TelemetryMetric.addedLater.subtracting(known))
             if hidden.count < TelemetryMetric.allCases.count {
                 hiddenMetrics = hidden
             }
