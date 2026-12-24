@@ -5,9 +5,12 @@ import Foundation
 /// Die von BoostMonitor genutzten Sensoren nach SAE J1979 (Modus 01).
 enum StandardPID: UInt8, CaseIterable, Sendable {
     case coolantTemperature = 0x05
+    case engineLoad = 0x04
     case manifoldPressure = 0x0B
     case engineRPM = 0x0C
+    case vehicleSpeed = 0x0D
     case intakeAirTemperature = 0x0F
+    case fuelRailPressure = 0x23
     case ambientPressure = 0x33
     case controlModuleVoltage = 0x42
     case oilTemperature = 0x5C
@@ -19,13 +22,13 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
 
     var byteCount: Int {
         switch self {
-        case .engineRPM, .controlModuleVoltage: return 2
+        case .engineRPM, .controlModuleVoltage, .fuelRailPressure: return 2
         case .coolantTemperature, .manifoldPressure, .intakeAirTemperature,
-             .ambientPressure, .oilTemperature: return 1
+             .ambientPressure, .oilTemperature, .engineLoad, .vehicleSpeed: return 1
         }
     }
 
-    /// Rechnet die Datenbytes in kPa, °C, U/min oder Volt um. Liefert `nil`, wenn
+    /// Rechnet die Datenbytes in kPa, °C, U/min, km/h, %, bar (Raildruck) oder Volt um. Liefert `nil`, wenn
     /// Bytes fehlen oder der Rohwert für "kein Sensor vorhanden" steht.
     func decode(_ bytes: [UInt8]) -> Double? {
         guard bytes.count >= byteCount, let first = bytes.first else { return nil }
@@ -38,6 +41,14 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
             return a - 40
         case .manifoldPressure:
             return first == 0 ? nil : a
+        case .vehicleSpeed:
+            return a
+        case .engineLoad:
+            return a * 100 / 255
+        case .fuelRailPressure:
+            // Rohwert × 10 kPa, das sind Rohwert × 0,1 bar.
+            let raw = a * 256 + Double(bytes[1])
+            return raw >= 65_535 ? nil : raw * 0.1
         case .ambientPressure:
             return (50...115).contains(a) ? a : nil
         case .engineRPM:
@@ -238,6 +249,40 @@ enum OBD2HexParser {
         return result
     }
 
+    // MARK: Fahrgestellnummer
+
+    /// Abfrage der FIN (Modus 09, PID 02).
+    static let vinRequest = "0902"
+
+    /// Liest die FIN aus der Antwort auf `0902`. Unterstützt ISO-TP-Mehrzeiler
+    /// (CAN) und einzeln nummerierte Nachrichten (ältere Protokolle). Liefert
+    /// `nil` bei `NO DATA` oder wenn keine genau 17 Zeichen lange FIN vorliegt.
+    static func vehicleIdentificationNumber(_ raw: String) -> String? {
+        guard case .data(let payloads) = response(raw, to: vinRequest) else { return nil }
+
+        // CAN: eine lange Nachricht je Steuergerät, das erste Byte ist die Anzahl.
+        for payload in payloads where payload.count >= 18 {
+            if let vin = vinText(Array(payload.dropFirst())) { return vin }
+        }
+
+        // Ältere Protokolle: mehrere Nachrichten, das erste Byte ist die laufende Nummer.
+        var parts: [UInt8: [UInt8]] = [:]
+        for payload in payloads where payload.count > 1 && payload.count < 18 {
+            guard let index = payload.first, parts[index] == nil else { continue }
+            parts[index] = Array(payload.dropFirst())
+        }
+        return vinText(parts.keys.sorted().flatMap { parts[$0] ?? [] })
+    }
+
+    /// Entfernt Füllbytes und verlangt genau 17 Buchstaben oder Ziffern.
+    private static func vinText(_ bytes: [UInt8]) -> String? {
+        let characters = bytes.filter { byte in
+            (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
+        }
+        guard characters.count == 17 else { return nil }
+        return String(decoding: characters, as: UTF8.self).uppercased()
+    }
+
     // MARK: Einzelwerte
 
     /// Erster verwertbarer Messwert aus den Antworten aller Steuergeräte.
@@ -293,65 +338,4 @@ struct AspirationDetector: Sendable {
             fullLoadSamples += 1
         }
     }
-}
-
-// MARK: - Fahrzeug-Profile
-
-/// Herstellerspezifische Abfrage, zum Beispiel Öldruck über Modus 22.
-///
-/// Messwert = Rohwert × `factor` + `offset`, in bar, °C, U/min oder Volt.
-struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
-    var id = UUID()
-    var name: String
-    var metric: TelemetryMetric
-    /// Vollständige Abfrage als Hex-Text: Modus und PID, zum Beispiel "22F40B".
-    var request: String
-    /// Position des ersten Datenbytes hinter Modus und PID.
-    var firstByte = 0
-    var byteCount = 1
-    var isSigned = false
-    var factor: Double
-    var offset: Double = 0
-    /// Werte außerhalb dieses Bereichs werden verworfen.
-    var minimum: Double
-    var maximum: Double
-    /// Nur Ladedruck: Der Sensor misst absolut, der Umgebungsdruck wird abgezogen.
-    var isAbsolutePressure = false
-
-    func decode(_ bytes: [UInt8]) -> Double? {
-        guard (1...4).contains(byteCount), firstByte >= 0,
-              bytes.count >= byteCount, firstByte <= bytes.count - byteCount else {
-            return nil
-        }
-        var raw = bytes[firstByte..<(firstByte + byteCount)].reduce(0.0) { $0 * 256 + Double($1) }
-        let span = pow(256.0, Double(byteCount))
-        if isSigned, raw >= span / 2 {
-            raw -= span
-        }
-        let value = raw * factor + offset
-        return value.isFinite && value >= minimum && value <= maximum ? value : nil
-    }
-}
-
-/// Eigene Instrumentenskala eines Fahrzeugs, in der Basiseinheit.
-struct ProfileScale: Codable, Hashable, Sendable {
-    var minimum: Double
-    var maximum: Double
-    var majorStep: Double
-    var minorDivisions: Int
-}
-
-/// Ein Fahrzeug mit Sonder-PIDs, Warnschwellen und Skalen.
-///
-/// Die Datenquelle fragt `customPIDs` bereits ab. `thresholds` und `scales` sind
-/// für die Profilverwaltung vorgesehen, `nil` bzw. leer bedeutet App-Einstellung.
-struct VehicleProfile: Codable, Hashable, Identifiable, Sendable {
-    var id = UUID()
-    var name: String
-    var customPIDs: [CustomPIDDefinition] = []
-    var thresholds: WarningThresholds?
-    var scales: [TelemetryMetric: ProfileScale] = [:]
-
-    /// Reines SAE-J1979-Profil. Öldruck ist dort nicht genormt und bleibt `nil`.
-    static let standard = VehicleProfile(name: "Standard (SAE J1979)")
 }

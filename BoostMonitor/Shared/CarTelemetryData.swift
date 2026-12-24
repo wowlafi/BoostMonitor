@@ -20,6 +20,14 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var intakeAirTemperature: Double?
     /// Batteriespannung in Volt.
     var batteryVoltage: Double?
+    /// Geschwindigkeit in km/h.
+    var speed: Double? = nil
+    /// Berechnete Motorlast in Prozent.
+    var engineLoad: Double? = nil
+    /// Kraftstoff-/Raildruck in bar.
+    var railPressure: Double? = nil
+    /// Getriebeöltemperatur in °C, nur über Sonder-PID.
+    var transmissionTemperature: Double? = nil
 
     subscript(metric: TelemetryMetric) -> Double? {
         get {
@@ -31,6 +39,10 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .rpm: return engineRPM
             case .intakeTemp: return intakeAirTemperature
             case .voltage: return batteryVoltage
+            case .speed: return speed
+            case .engineLoad: return engineLoad
+            case .railPressure: return railPressure
+            case .transmissionTemp: return transmissionTemperature
             }
         }
         set {
@@ -42,6 +54,10 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .rpm: engineRPM = newValue
             case .intakeTemp: intakeAirTemperature = newValue
             case .voltage: batteryVoltage = newValue
+            case .speed: speed = newValue
+            case .engineLoad: engineLoad = newValue
+            case .railPressure: railPressure = newValue
+            case .transmissionTemp: transmissionTemperature = newValue
             }
         }
     }

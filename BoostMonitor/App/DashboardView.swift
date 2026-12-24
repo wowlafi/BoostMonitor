@@ -5,9 +5,6 @@ import SwiftUI
 struct DashboardView: View {
     @Environment(TelemetryManager.self) private var manager
 
-    /// Ladedruck in bar, ab dem die Leiste blinkt.
-    private let boostShiftPoint = 1.35
-
     var body: some View {
         GeometryReader { proxy in
             Group {
@@ -20,6 +17,55 @@ struct DashboardView: View {
             .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .background(Theme.Colors.background.ignoresSafeArea())
+        .overlay(alignment: .top) { notice }
+        .animation(.easeInOut(duration: 0.25), value: manager.profileNotice)
+    }
+
+    // MARK: Fahrzeug-Profil
+
+    @ViewBuilder
+    private var notice: some View {
+        if let text = manager.profileNotice {
+            Label(text, systemImage: "car.badge.gearshape")
+                .dashFont(14, .value)
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(accent, in: Capsule())
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    /// Schneller Fahrzeugwechsel per Tap.
+    private var profileChip: some View {
+        Menu {
+            ForEach(manager.profileStore.profiles) { profile in
+                Button {
+                    manager.activateProfile(profile.id)
+                } label: {
+                    if profile.id == manager.profileStore.activeID {
+                        Label(profile.name, systemImage: "checkmark")
+                    } else {
+                        Text(profile.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "car.side")
+                Text(manager.profile.name)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+            }
+            .dashFont(13)
+            .foregroundStyle(Theme.Colors.textPrimary)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.Colors.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(accent.opacity(0.6), lineWidth: 1))
+        }
+        .accessibilityLabel("Fahrzeug-Profil \(manager.profile.name)")
     }
 
     private var config: DashboardConfig { manager.config }
@@ -42,6 +88,7 @@ struct DashboardView: View {
         ScrollView {
             VStack(spacing: 12) {
                 shiftLight
+                profileChip
                 header
                 messages
                 warmUpBadge
@@ -88,6 +135,7 @@ struct DashboardView: View {
     private var landscapeLayout: some View {
         VStack(spacing: 6) {
             shiftLight
+            profileChip
             messages
             landscapeContent
                 .frame(maxHeight: .infinity)
@@ -251,11 +299,11 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var warmUpBadge: some View {
-        if config.showWarmUpBadge {
+        if config.showWarmUpBadge, let target = manager.profile.limits.warmUpOilTempC {
             WarmUpBadge(
                 oilTemperature: manager.liveData?.oilTemperature,
                 hasLiveData: manager.liveData != nil,
-                target: manager.thresholds.warmOilTemperature,
+                target: target,
                 settings: settings
             )
         }
@@ -272,13 +320,14 @@ struct DashboardView: View {
 
     private var shiftFraction: Double {
         guard let live = manager.liveData else { return 0 }
+        let scales = manager.profile.scales.sanitized()
         switch config.shiftLightSource {
         case .engineRPM:
             guard let rpm = live.engineRPM else { return 0 }
-            let start = config.shiftPointRPM * 0.5
-            return (rpm - start) / (config.shiftPointRPM - start)
+            let start = scales.shiftLightStartRpm
+            return (rpm - start) / (scales.shiftLightRedlineRpm - start)
         case .boostPressure:
-            return (live.boostPressure ?? 0) / boostShiftPoint
+            return (live.boostPressure ?? 0) / scales.shiftLightBoostMaxBar
         }
     }
 
@@ -311,7 +360,8 @@ struct DashboardView: View {
                 .padding(.vertical, 8)
                 .background(manager.warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        if manager.adapterState.isBoostAtSensorLimit {
+        if manager.dataSourceMode == .obd2, manager.liveData != nil,
+           manager.adapterState.isBoostAtSensorLimit {
             Label("Drucksensor am Limit (255 kPa) – echter Ladedruck kann höher sein", systemImage: "gauge.with.needle")
                 .dashFont(13)
                 .foregroundStyle(Theme.Colors.statusCaution)

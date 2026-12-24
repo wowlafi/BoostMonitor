@@ -317,9 +317,12 @@ private struct LockScreenView: View {
     /// Zuerst die Werte der CarPlay-Kachel, dann weitere bis insgesamt sechs.
     private var rows: [[TelemetryMetric]] {
         let chosen = display.state.carPlayMetrics
-        let filled = chosen + TelemetryMetric.allCases.filter { !chosen.contains($0) }
-        let shown = Array(filled.prefix(6))
-        return [Array(shown.prefix(3)), Array(shown.dropFirst(3))]
+        // Weitere Werte nur, wenn sie wirklich geliefert werden.
+        let others = TelemetryMetric.allCases.filter {
+            !chosen.contains($0) && display.state.value(for: $0) != nil
+        }
+        let shown = Array((chosen + others).prefix(6))
+        return [Array(shown.prefix(3)), Array(shown.dropFirst(3))].filter { !$0.isEmpty }
     }
 
     var body: some View {
@@ -328,7 +331,7 @@ private struct LockScreenView: View {
                 Capsule()
                     .fill(display.state.accentTheme.color)
                     .frame(width: 4, height: 16)
-                Text(vehicleName)
+                Text(display.state.profileName ?? vehicleName)
                     .font(display.font(Theme.FontSize.title))
                     .foregroundStyle(Theme.Colors.textPrimary)
                     .lineLimit(1)

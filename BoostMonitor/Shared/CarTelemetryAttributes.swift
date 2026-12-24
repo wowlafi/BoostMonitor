@@ -33,6 +33,13 @@ struct CarTelemetryAttributes: ActivityAttributes, Sendable {
 
         /// Öltemperatur in °C, ab der der Motor als warm gilt.
         var warmOilTemperature: Double = Theme.warmOilTemperature
+
+        var speed: Double? = nil
+        var engineLoad: Double? = nil
+        var railPressure: Double? = nil
+        var transmissionTemperature: Double? = nil
+        /// Kurzname des aktiven Fahrzeug-Profils, höchstens 16 Zeichen.
+        var profileName: String? = nil
     }
 
     /// Bleibt für die gesamte Laufzeit der Live Activity gleich.
@@ -69,6 +76,11 @@ extension CarTelemetryAttributes.ContentState {
         tileLayout = (try? container.decode(TileLayout.self, forKey: .tileLayout)) ?? .grid4
         warmOilTemperature = (try? container.decode(Double.self, forKey: .warmOilTemperature))
             ?? Theme.warmOilTemperature
+        speed = try? container.decode(Double.self, forKey: .speed)
+        engineLoad = try? container.decode(Double.self, forKey: .engineLoad)
+        railPressure = try? container.decode(Double.self, forKey: .railPressure)
+        transmissionTemperature = try? container.decode(Double.self, forKey: .transmissionTemperature)
+        profileName = try? container.decode(String.self, forKey: .profileName)
     }
 
     init(
@@ -78,7 +90,8 @@ extension CarTelemetryAttributes.ContentState {
         warning: TelemetryWarning,
         settings: DisplaySettings = DisplaySettings(),
         config: DashboardConfig = DashboardConfig(),
-        warmOilTemperature: Double = Theme.warmOilTemperature
+        warmOilTemperature: Double = Theme.warmOilTemperature,
+        profileName: String? = nil
     ) {
         self.init(
             boostPressure: data.boostPressure,
@@ -99,7 +112,12 @@ extension CarTelemetryAttributes.ContentState {
             pressureUnit: settings.pressureUnit,
             temperatureUnit: settings.temperatureUnit,
             tileLayout: config.carPlayLayout,
-            warmOilTemperature: warmOilTemperature
+            warmOilTemperature: warmOilTemperature,
+            speed: data.speed,
+            engineLoad: data.engineLoad,
+            railPressure: data.railPressure,
+            transmissionTemperature: data.transmissionTemperature,
+            profileName: profileName.map { String($0.prefix(16)) }
         )
     }
 
@@ -113,6 +131,10 @@ extension CarTelemetryAttributes.ContentState {
         case .rpm: return engineRPM.map(Double.init)
         case .intakeTemp: return intakeAirTemperature
         case .voltage: return batteryVoltage
+        case .speed: return speed
+        case .engineLoad: return engineLoad
+        case .railPressure: return railPressure
+        case .transmissionTemp: return transmissionTemperature
         }
     }
 

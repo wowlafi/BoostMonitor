@@ -8,6 +8,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                profileSection
                 designSection
                 layoutSection
                 metricSection
@@ -30,6 +31,28 @@ struct SettingsView: View {
     }
 
     private var accent: Color { manager.config.accentTheme.color }
+
+    // MARK: Fahrzeug-Profile
+
+    private var profileSection: some View {
+        Section {
+            NavigationLink {
+                VehicleProfilesView()
+            } label: {
+                LabeledContent {
+                    Text(manager.profile.name)
+                        .lineLimit(1)
+                } label: {
+                    Label("Fahrzeug-Profile", systemImage: "car.2")
+                }
+            }
+        } header: {
+            Text("Fahrzeug-Profile")
+        } footer: {
+            Text("Skalen, Warnschwellen, Umgebungsdruck und Sonder-PIDs gelten je Fahrzeug.")
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
 
     // MARK: Design und Schrift
 
@@ -124,7 +147,7 @@ struct SettingsView: View {
     private var layoutSection: some View {
         @Bindable var manager = manager
 
-        return Section("Layout") {
+        return Section {
             Picker("Dashboard", selection: $manager.config.layout) {
                 ForEach(DashboardLayoutPreset.allCases) { layout in
                     Text(layout.title).tag(layout)
@@ -156,6 +179,12 @@ struct SettingsView: View {
                     }
                 }
             }
+        } header: {
+            Text("Layout")
+        } footer: {
+            if manager.profile.usesOwnLayout {
+                Text("„\(manager.profile.name)“ hat ein eigenes Layout. Werte, Reihenfolge, Instrumente und CarPlay-Auswahl gelten nur für dieses Fahrzeug.")
+            }
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -168,7 +197,7 @@ struct SettingsView: View {
         } header: {
             Text("Sichtbare Werte & Reihenfolge")
         } footer: {
-            Text("Mindestens ein Wert bleibt aktiv. Warnungen gelten auch für ausgeblendete Werte.")
+            Text("Mindestens ein Wert bleibt aktiv. Vom Auto werden nur sichtbare Werte abgefragt, ausgeblendete können deshalb nicht warnen.")
         }
         .listRowBackground(Theme.Colors.card)
     }
@@ -229,14 +258,10 @@ struct SettingsView: View {
                 if manager.config.shiftLightSource == .engineRPM {
                     VStack(alignment: .leading, spacing: 4) {
                         LabeledContent("Schaltpunkt") {
-                            Text("\(Int(manager.config.shiftPointRPM)) rpm")
+                            Text("\(Int(manager.profile.scales.shiftLightRedlineRpm)) rpm")
                                 .monospacedDigit()
                         }
-                        Slider(
-                            value: $manager.config.shiftPointRPM,
-                            in: DashboardConfig.shiftPointRange,
-                            step: 100
-                        ) {
+                        Slider(value: shiftPoint, in: shiftPointRange, step: 100) {
                             Text("Schaltpunkt")
                         }
                     }
@@ -310,51 +335,112 @@ struct SettingsView: View {
         .opacity(isLocked && position == nil ? 0.4 : 1)
     }
 
-    // MARK: Schwellen
+    // MARK: Werte des aktiven Profils
+
+    private func update(_ change: (inout VehicleProfile) -> Void) {
+        var profile = manager.profile
+        change(&profile)
+        manager.profileStore.update(profile)
+    }
+
+    /// Schaltpunkt des aktiven Profils. Der Beginn der Leiste wandert anteilig mit.
+    private var shiftPoint: Binding<Double> {
+        Binding(
+            get: { manager.profile.scales.shiftLightRedlineRpm },
+            set: { newValue in
+                update { profile in
+                    let old = max(profile.scales.shiftLightRedlineRpm, 1)
+                    let ratio = min(max(profile.scales.shiftLightStartRpm / old, 0.2), 0.95)
+                    profile.scales.shiftLightRedlineRpm = newValue
+                    profile.scales.shiftLightStartRpm = newValue * ratio
+                }
+            }
+        )
+    }
+
+    private var shiftPointRange: ClosedRange<Double> {
+        let value = manager.profile.scales.shiftLightRedlineRpm
+        let base = DashboardConfig.shiftPointRange
+        return min(base.lowerBound, value)...max(base.upperBound, value)
+    }
+
+    private var ambientFallback: Binding<AmbientPressureFallback> {
+        Binding(
+            get: {
+                let bar = manager.profile.ambientPressureFallbackBar
+                return AmbientPressureFallback.allCases.min { abs($0.bar - bar) < abs($1.bar - bar) } ?? .seaLevel
+            },
+            set: { newValue in
+                update { $0.ambientPressureFallbackBar = newValue.bar }
+            }
+        )
+    }
 
     private var thresholdSection: some View {
-        @Bindable var manager = manager
-
-        return Section {
-            temperatureSlider(
+        Section {
+            limitSlider(
                 "Öltemperatur-Warnung",
-                value: $manager.thresholds.oilTemperature,
-                range: WarningThresholds.oilRange
+                caution: \.oilTempCautionC,
+                critical: \.oilTempCriticalC,
+                base: 100...145
             )
-            temperatureSlider(
+            limitSlider(
                 "Wassertemperatur-Warnung",
-                value: $manager.thresholds.coolantTemperature,
-                range: WarningThresholds.coolantRange
+                caution: \.coolantTempCautionC,
+                critical: \.coolantTempCriticalC,
+                base: 95...120
             )
-            temperatureSlider(
-                "Warmfahr-Temperatur (Öl)",
-                value: $manager.thresholds.warmOilTemperature,
-                range: WarningThresholds.warmUpRange
+            limitSlider(
+                "Getriebetemperatur-Warnung",
+                caution: \.transmissionTempCautionC,
+                critical: \.transmissionTempCriticalC,
+                base: 90...140
             )
+            limitSlider("Warmfahr-Temperatur (Öl)", caution: \.warmUpOilTempC, critical: nil, base: 50...90)
             Button("Standardwerte wiederherstellen") {
-                manager.thresholds = WarningThresholds()
+                update { $0.limits = VehicleLimits() }
             }
         } header: {
-            Text("Warnschwellen")
+            Text("Warnschwellen · \(manager.profile.name)")
         } footer: {
-            Text("„Kritisch“ liegt beim Öl 10 °C und beim Wasser 7 °C über der Warnschwelle.")
+            Text("Weitere Schwellen und „Kritisch“-Werte stehen im Profil-Editor.")
         }
         .listRowBackground(Theme.Colors.card)
     }
 
-    private func temperatureSlider(
+    /// Schieberegler für eine Schwelle. Der Abstand zu „Kritisch“ bleibt erhalten.
+    @ViewBuilder
+    private func limitSlider(
         _ title: String,
-        value: Binding<Double>,
-        range: ClosedRange<Double>
+        caution: WritableKeyPath<VehicleLimits, Double?>,
+        critical: WritableKeyPath<VehicleLimits, Double?>?,
+        base: ClosedRange<Double>
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            LabeledContent(title) {
-                Text(manager.displaySettings.formatted(value.wrappedValue, for: .oilTemp))
-                    .monospacedDigit()
+        if let current = manager.profile.limits[keyPath: caution] {
+            let value = Binding<Double>(
+                get: { manager.profile.limits[keyPath: caution] ?? current },
+                set: { newValue in
+                    update { profile in
+                        if let critical,
+                           let oldCaution = profile.limits[keyPath: caution],
+                           let oldCritical = profile.limits[keyPath: critical] {
+                            profile.limits[keyPath: critical] = newValue + max(oldCritical - oldCaution, 0)
+                        }
+                        profile.limits[keyPath: caution] = newValue
+                    }
+                }
+            )
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent(title) {
+                    Text(manager.displaySettings.formatted(current, for: .oilTemp))
+                        .monospacedDigit()
+                }
+                Slider(value: value, in: min(base.lowerBound, current)...max(base.upperBound, current), step: 1) {
+                    Text(title)
+                }
             }
-            Slider(value: value, in: range, step: 1) {
-                Text(title)
-            }
+        } else {
+            LabeledContent(title, value: "Aus")
         }
     }
 
@@ -398,7 +484,6 @@ struct SettingsView: View {
     // MARK: OBD2-Adapter
 
     private var adapterSection: some View {
-        @Bindable var manager = manager
         let state = manager.adapterState
 
         return Section {
@@ -420,7 +505,7 @@ struct SettingsView: View {
                 }
             }
 
-            Picker("Umgebungsdruck-Fallback", selection: $manager.ambientFallback) {
+            Picker("Umgebungsdruck-Fallback", selection: ambientFallback) {
                 ForEach(AmbientPressureFallback.allCases) { fallback in
                     Text(fallback.title).tag(fallback)
                 }
@@ -565,7 +650,7 @@ struct SettingsView: View {
                 Button("Abbrechen", role: .cancel) {}
             }
         } footer: {
-            Text("Einheiten und Warnschwellen bleiben erhalten.")
+            Text("Einheiten, Fahrzeug-Profile und Warnschwellen bleiben erhalten.")
         }
         .listRowBackground(Theme.Colors.card)
     }

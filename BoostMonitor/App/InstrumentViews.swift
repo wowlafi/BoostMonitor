@@ -75,7 +75,7 @@ extension TelemetryManager {
         let live = liveData
         let value = live?[metric]
         let peak = peaks[metric]
-        let scale = settings.scale(for: metric)
+        let scale = profile.scale(for: metric, settings: settings)
 
         return MetricReading(
             metric: metric,
@@ -93,58 +93,67 @@ extension TelemetryManager {
         )
     }
 
+    /// Warnbögen nach den Schwellen des aktiven Profils. Ohne Schwelle kein Bogen.
     private func zones(for metric: TelemetryMetric, scale: MetricScale) -> [GaugeZone] {
         let settings = displaySettings
+        let limits = profile.limits
         func shown(_ value: Double) -> Double {
             settings.converted(value, for: metric)
         }
-        func above(caution: Double, critical: Double) -> [GaugeZone] {
-            [
-                GaugeZone(from: shown(caution), to: shown(critical), color: Theme.Colors.statusCaution),
-                GaugeZone(from: shown(critical), to: scale.maximum, color: Theme.Colors.statusCritical)
-            ]
+        func above(_ caution: Double?, _ critical: Double?) -> [GaugeZone] {
+            var zones: [GaugeZone] = []
+            if let caution {
+                zones.append(GaugeZone(
+                    from: shown(caution),
+                    to: critical.map { shown($0) } ?? scale.maximum,
+                    color: Theme.Colors.statusCaution
+                ))
+            }
+            if let critical {
+                zones.append(GaugeZone(from: shown(critical), to: scale.maximum, color: Theme.Colors.statusCritical))
+            }
+            return zones
         }
 
         switch metric {
         case .boost:
-            return above(caution: WarningLimits.boostCaution, critical: WarningLimits.boostCritical)
+            return above(limits.boostWarningBar, limits.boostWarningBar.map { $0 + WarningLimits.boostCriticalOffset })
         case .oilPressure:
-            // Der Warnbereich wandert mit der Drehzahl, genau wie die Warnregel.
-            let rpm = max(liveData?.engineRPM ?? 850, 850)
-            let minimum = WarningLimits.minimumOilPressure(rpm: rpm)
+            guard limits.oilPressureWarningEnabled, let low = limits.oilPressureWarningLowBar else { return [] }
             return [
-                GaugeZone(from: scale.minimum, to: shown(minimum), color: Theme.Colors.statusCritical),
+                GaugeZone(from: scale.minimum, to: shown(low), color: Theme.Colors.statusCritical),
                 GaugeZone(
-                    from: shown(minimum),
-                    to: shown(minimum + WarningLimits.oilPressureMargin),
+                    from: shown(low),
+                    to: shown(low + WarningLimits.oilPressureMargin),
                     color: Theme.Colors.statusCaution
                 )
             ]
         case .oilTemp:
-            let limit = thresholds.oilTemperature
-            return above(caution: limit, critical: limit + WarningLimits.oilCriticalOffset)
+            return above(limits.oilTempCautionC, limits.oilTempCriticalC)
         case .coolantTemp:
-            let limit = thresholds.coolantTemperature
-            return above(caution: limit, critical: limit + WarningLimits.coolantCriticalOffset)
-        case .rpm:
-            return above(caution: WarningLimits.rpmCaution, critical: WarningLimits.rpmCritical)
+            return above(limits.coolantTempCautionC, limits.coolantTempCriticalC)
+        case .transmissionTemp:
+            return above(limits.transmissionTempCautionC, limits.transmissionTempCriticalC)
         case .intakeTemp:
-            return above(caution: WarningLimits.intakeCaution, critical: WarningLimits.intakeCritical)
+            return above(limits.intakeTempCautionC, limits.intakeTempCriticalC)
+        case .rpm:
+            return above(limits.rpmWarningRpm, limits.rpmWarningRpm.map { $0 + WarningLimits.rpmCriticalOffset })
         case .voltage:
-            return [
-                GaugeZone(from: scale.minimum, to: WarningLimits.voltageLowCritical, color: Theme.Colors.statusCritical),
-                GaugeZone(
-                    from: WarningLimits.voltageLowCritical,
-                    to: WarningLimits.voltageLowCaution,
-                    color: Theme.Colors.statusCaution
-                ),
-                GaugeZone(
-                    from: WarningLimits.voltageHighCaution,
-                    to: WarningLimits.voltageHighCritical,
-                    color: Theme.Colors.statusCaution
-                ),
-                GaugeZone(from: WarningLimits.voltageHighCritical, to: scale.maximum, color: Theme.Colors.statusCritical)
-            ]
+            var zones: [GaugeZone] = []
+            let isIdling = (liveData?.engineRPM).map { $0 < WarningLimits.idleEndRPM } ?? false
+            if let low = isIdling ? limits.voltageLowIdleV : limits.voltageLowRunningV {
+                let critical = low - WarningLimits.voltageLowCriticalOffset
+                zones.append(GaugeZone(from: scale.minimum, to: critical, color: Theme.Colors.statusCritical))
+                zones.append(GaugeZone(from: critical, to: low, color: Theme.Colors.statusCaution))
+            }
+            if let high = limits.voltageHighV {
+                let critical = high + WarningLimits.voltageHighCriticalOffset
+                zones.append(GaugeZone(from: high, to: critical, color: Theme.Colors.statusCaution))
+                zones.append(GaugeZone(from: critical, to: scale.maximum, color: Theme.Colors.statusCritical))
+            }
+            return zones
+        case .speed, .engineLoad, .railPressure:
+            return []
         }
     }
 }
@@ -315,11 +324,16 @@ private struct GaugeDial: View {
                 }
             }
 
-            let majorCount = max(Int(((scale.maximum - scale.minimum) / scale.majorStep).rounded()), 1)
-            let tickCount = majorCount * scale.minorDivisions
+            // Die Striche richten sich nach den Werten, damit auch Skalenenden
+            // zwischen zwei Hauptstrichen (z. B. 6.500 U/min) stimmen.
+            let divisions = max(scale.minorDivisions, 1)
+            let step = scale.majorStep / Double(divisions)
+            let span = scale.maximum - scale.minimum
+            let tickCount = step > 0 && span > 0 ? min(Int((span / step + 0.001).rounded(.down)), 200) : 0
             for index in 0...tickCount {
-                let isMajor = index % scale.minorDivisions == 0
-                let angle = GaugeGeometry.angle(Double(index) / Double(tickCount))
+                let isMajor = index % divisions == 0
+                let value = scale.minimum + Double(index) * step
+                let angle = GaugeGeometry.angle(scale.fraction(value))
                 var tick = Path()
                 tick.move(to: GaugeGeometry.point(center: center, radius: radius * (isMajor ? 0.74 : 0.80), angle: angle))
                 tick.addLine(to: GaugeGeometry.point(center: center, radius: radius * 0.85, angle: angle))
@@ -330,10 +344,7 @@ private struct GaugeDial: View {
                 )
 
                 if isMajor {
-                    var number = scale.minimum + Double(index / scale.minorDivisions) * scale.majorStep
-                    if scale.maximum >= 1_000 {
-                        number /= 1_000
-                    }
+                    let number = scale.maximum >= 1_000 ? value / 1_000 : value
                     let label = number.formatted(
                         .number.precision(.fractionLength(0...1)).locale(Locale(identifier: "de_DE"))
                     )

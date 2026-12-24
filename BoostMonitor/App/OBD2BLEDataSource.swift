@@ -59,6 +59,30 @@ struct OBD2AdapterState: Hashable, Sendable {
     /// Der Sensoranschlag wurde seit der Fahrzeugerkennung mindestens einmal erreicht.
     var hasReachedSensorLimit = false
     var isLikelyNaturallyAspirated = false
+    /// Fahrgestellnummer des verbundenen Autos, `nil` wenn es keine meldet.
+    var vin: String?
+
+    /// Verwirft alle Erkenntnisse über das Fahrzeug und seine Sensoren.
+    mutating func clearDetection() {
+        sensors = []
+        isBoostAtSensorLimit = false
+        hasReachedSensorLimit = false
+        isLikelyNaturallyAspirated = false
+    }
+}
+
+/// Alles, was die Datenquelle aus dem aktiven Fahrzeug-Profil wissen muss.
+struct OBD2Configuration: Hashable, Sendable {
+    var customPIDs: [CustomPIDDefinition] = []
+    var preferCustomBoostPID = false
+    var ambientFallbackBar = 1.013
+    /// Nur diese Werte werden abgefragt.
+    var neededMetrics: Set<TelemetryMetric> = [.boost, .rpm]
+
+    /// Sendbare, eingeschaltete Sonder-PIDs.
+    var activeCustomPIDs: [CustomPIDDefinition] {
+        customPIDs.filter { $0.isEnabled && $0.validationError == nil }
+    }
 }
 
 /// Der zuletzt erfolgreich verbundene Adapter in den normalen UserDefaults.
@@ -171,6 +195,11 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
+    /// Fehlversuche in Folge, nach denen eine Sonder-PID pausiert.
+    private static let customFailureLimit = 3
+    private static let customPause: TimeInterval = 60
+    /// Abstand der trägen Standardwerte.
+    private static let slowInterval: TimeInterval = 4
     private static let restoreIdentifier = "BoostMonitor.OBD2Central"
     private static let scanDuration: TimeInterval = 30
     private static let setupTimeout: TimeInterval = 15
@@ -216,12 +245,19 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var receiveBuffer = ""
 
     // Fahrzeug
-    private var profile: VehicleProfile
-    private var ambientFallback: Double
+    private var configuration: OBD2Configuration
+    private var supportedPIDs: Set<UInt8> = []
+    private var hasAdapterVoltage = false
+    private var isPlanOutdated = false
     private var fastItems: [PollItem] = []
+    private var mediumItems: [PollItem] = []
     private var slowItems: [PollItem] = []
-    private var slowIndex = 0
-    private var cycleCount = 0
+    private var mediumIndex = 0
+    /// Zeitpunkt der letzten Abfrage je träger Größe.
+    private var lastRead: [String: TimeInterval] = [:]
+    private var pausedUntil: [String: TimeInterval] = [:]
+    /// Protokollnummer laut `ATDPN`: 6 bis 9 sind CAN, 7 und 9 mit 29-Bit-Adressen.
+    private var protocolNumber = 6
     private var values: [String: Double] = [:]
     private var failures: [String: Int] = [:]
     private var silence = 0
@@ -230,9 +266,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var lastVehicleAttempt = 0.0
     private var standbyTimeouts = 0
 
-    init(ambientFallback: Double, profile: VehicleProfile = .standard) {
-        self.ambientFallback = ambientFallback
-        self.profile = profile
+    init(configuration: OBD2Configuration = OBD2Configuration()) {
+        self.configuration = configuration
         state = Self.initialState()
         (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         super.init()
@@ -279,8 +314,31 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         queue.async { self.endScan() }
     }
 
-    func setAmbientFallback(_ bar: Double) {
-        queue.async { self.ambientFallback = bar }
+    /// Übernimmt Profil und sichtbare Werte, auch während einer laufenden Verbindung.
+    func setConfiguration(_ newConfiguration: OBD2Configuration) {
+        queue.async {
+            guard self.configuration != newConfiguration else { return }
+            if self.configuration.customPIDs != newConfiguration.customPIDs {
+                self.pausedUntil = [:]
+                for definition in self.configuration.customPIDs {
+                    self.forget(definition.id.uuidString)
+                }
+            }
+            self.configuration = newConfiguration
+            self.isPlanOutdated = true
+        }
+    }
+
+    /// Setzt Sensoranschlag und Sensorerkennung zurück, zum Beispiel beim Profilwechsel.
+    func resetDetection() {
+        queue.async {
+            self.aspiration = AspirationDetector()
+            self.pausedUntil = [:]
+            self.updateState { $0.clearDetection() }
+            if self.state.phase == .live {
+                self.publishSensors()
+            }
+        }
     }
 
     // MARK: Zustand
@@ -314,11 +372,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         if targetID == nil {
             targetID = RememberedAdapter.load()?.id
         }
-        updateState {
-            $0.sensors = []
-            $0.hasReachedSensorLimit = false
-            $0.isLikelyNaturallyAspirated = false
-        }
+        clearVehicleState()
         setPhase(.connecting)
         connectToTarget()
     }
@@ -328,6 +382,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         session = nil
         dropPeripheral()
         setPhase(.idle)
+        clearVehicleState()
         updateState { $0.activeDeviceID = nil }
     }
 
@@ -364,7 +419,26 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         isAwaitingNotifications = false
         values = [:]
         failures = [:]
+        lastRead = [:]
+        pausedUntil = [:]
+        supportedPIDs = []
         silence = 0
+    }
+
+    /// Nach einem Abbruch darf nichts vom vorigen Fahrzeug stehen bleiben.
+    private func clearVehicleState() {
+        aspiration = AspirationDetector()
+        updateState {
+            $0.clearDetection()
+            $0.vin = nil
+        }
+    }
+
+    private func forget(_ key: String) {
+        values[key] = nil
+        failures[key] = nil
+        lastRead[key] = nil
+        pausedUntil[key] = nil
     }
 
     /// Führt `action` später aus, sofern die Verbindung bis dahin bestehen bleibt.
@@ -454,6 +528,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private func restartLink() {
         resetLink()
         setPhase(.connecting)
+        clearVehicleState()
         if let peripheral {
             central?.cancelPeripheralConnection(peripheral)
         }
@@ -698,56 +773,147 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
 
     private func checkAdapterVoltage(supported: Set<UInt8>) {
         sendAdapterCommand("ATRV") { reply in
-            var hasAdapterVoltage = false
+            var hasVoltage = false
             if case .text(let raw) = reply {
-                hasAdapterVoltage = OBD2HexParser.adapterVoltage(raw) != nil
+                hasVoltage = OBD2HexParser.adapterVoltage(raw) != nil
             }
-            self.startLiveData(supported: supported, hasAdapterVoltage: hasAdapterVoltage)
+            self.supportedPIDs = supported
+            self.hasAdapterVoltage = hasVoltage
+            self.readProtocol()
         }
     }
 
-    private func startLiveData(supported: Set<UInt8>, hasAdapterVoltage: Bool) {
-        let customMetrics = Set(profile.customPIDs.map(\.metric))
-
-        func isUsable(_ pid: StandardPID, for metric: TelemetryMetric) -> Bool {
-            supported.contains(pid.rawValue) && !customMetrics.contains(metric)
+    /// Das Protokoll entscheidet, ob Sonder-PIDs den CAN-Header umschalten dürfen.
+    private func readProtocol() {
+        sendAdapterCommand("ATDPN") { reply in
+            self.protocolNumber = 6
+            if case .text(let raw) = reply,
+               let line = OBD2HexParser.cleanedLines(raw, command: "ATDPN").first,
+               let digit = line.last?.hexDigitValue {
+                self.protocolNumber = digit
+            }
+            self.readVehicleIdentification()
         }
+    }
 
+    /// Genau einmal je Verbindungsaufbau, nie im Live-Betrieb.
+    private func readVehicleIdentification() {
+        let request = OBD2HexParser.vinRequest
+        send(
+            request,
+            timeout: 5,
+            accepts: { OBD2HexParser.response($0, to: request) != .unrelated },
+            completion: { reply in
+                if case .text(let raw) = reply, let vin = OBD2HexParser.vehicleIdentificationNumber(raw) {
+                    self.updateState { $0.vin = vin }
+                    self.session?.continuation.yield(.vehicleIdentified(vin))
+                }
+                self.startLiveData()
+            }
+        )
+    }
+
+    // MARK: Abfrageplan
+
+    private func customPID(for metric: TelemetryMetric) -> CustomPIDDefinition? {
+        configuration.activeCustomPIDs.first { $0.targetMetric == metric }
+    }
+
+    /// Die Standard-Abfrage zu einer Messgröße, `nil` wenn es keine gibt.
+    private func standardPID(for metric: TelemetryMetric) -> StandardPID? {
+        switch metric {
+        case .boost: return .manifoldPressure
+        case .oilPressure, .transmissionTemp: return nil
+        case .oilTemp: return .oilTemperature
+        case .coolantTemp: return .coolantTemperature
+        case .rpm: return .engineRPM
+        case .intakeTemp: return .intakeAirTemperature
+        case .voltage: return .controlModuleVoltage
+        case .speed: return .vehicleSpeed
+        case .engineLoad: return .engineLoad
+        case .railPressure: return .fuelRailPressure
+        }
+    }
+
+    private func isSupported(_ pid: StandardPID) -> Bool {
+        supportedPIDs.contains(pid.rawValue)
+    }
+
+    private func standardItem(for metric: TelemetryMetric) -> PollItem? {
+        if metric == .voltage, hasAdapterVoltage { return .adapterVoltage }
+        guard let pid = standardPID(for: metric), isSupported(pid) else { return nil }
+        return .standard(pid)
+    }
+
+    /// Teilt die sichtbaren Werte in die drei Tempo-Gruppen ein.
+    private func buildPlan() {
+        isPlanOutdated = false
         fastItems = []
+        mediumItems = []
         slowItems = []
+        mediumIndex = 0
+
+        let needed = configuration.neededMetrics
         // Der Umgebungsdruck steht vorn, damit schon der erste Ladedruck stimmt.
-        if supported.contains(StandardPID.ambientPressure.rawValue) {
+        if needed.contains(.boost), isSupported(.ambientPressure) {
             slowItems.append(.standard(.ambientPressure))
         }
-        if isUsable(.engineRPM, for: .rpm) { fastItems.append(.standard(.engineRPM)) }
-        if isUsable(.manifoldPressure, for: .boost) { fastItems.append(.standard(.manifoldPressure)) }
-        if isUsable(.coolantTemperature, for: .coolantTemp) { slowItems.append(.standard(.coolantTemperature)) }
-        if isUsable(.oilTemperature, for: .oilTemp) { slowItems.append(.standard(.oilTemperature)) }
-        if isUsable(.intakeAirTemperature, for: .intakeTemp) { slowItems.append(.standard(.intakeAirTemperature)) }
-        if !customMetrics.contains(.voltage) {
-            if hasAdapterVoltage {
-                slowItems.append(.adapterVoltage)
-            } else if supported.contains(StandardPID.controlModuleVoltage.rawValue) {
-                slowItems.append(.standard(.controlModuleVoltage))
+
+        for metric in TelemetryMetric.allCases where needed.contains(metric) {
+            var items: [PollItem] = []
+            if let definition = customPID(for: metric) {
+                if metric == .boost {
+                    // Ohne Vorrang dient die Sonder-PID nur als Ersatz für fehlendes 010B.
+                    if configuration.preferCustomBoostPID || !isSupported(.manifoldPressure) {
+                        items.append(.custom(definition))
+                    }
+                    if let standard = standardItem(for: metric) { items.append(standard) }
+                } else {
+                    items.append(.custom(definition))
+                }
+            } else if let standard = standardItem(for: metric) {
+                items.append(standard)
             }
-        }
-        for definition in profile.customPIDs {
-            switch definition.metric {
-            case .boost, .oilPressure, .rpm: fastItems.append(.custom(definition))
-            case .oilTemp, .coolantTemp, .intakeTemp, .voltage: slowItems.append(.custom(definition))
+
+            for item in items {
+                // Sonder-PIDs sind träge. Ausnahme: Ladedruck und Drehzahl ohne Header-Umschaltung.
+                if case .custom(let definition) = item,
+                   (metric != .boost && metric != .rpm) || definition.normalizedCANHeader != nil {
+                    slowItems.append(item)
+                    continue
+                }
+                switch metric {
+                case .boost, .rpm: fastItems.append(item)
+                case .speed, .engineLoad, .railPressure, .intakeTemp: mediumItems.append(item)
+                case .oilPressure, .oilTemp, .coolantTemp, .voltage, .transmissionTemp: slowItems.append(item)
+                }
             }
         }
 
+        // Ohne einen Fahrzeugwert fiele eine ausgeschaltete Zündung nicht auf.
+        if !hasVehicleItems, isSupported(.engineRPM) {
+            slowItems.append(.standard(.engineRPM))
+        }
+
+        // Werte, die nicht mehr abgefragt werden, dürfen nicht stehen bleiben.
+        let planned = Set((fastItems + mediumItems + slowItems).map(\.key))
+        for key in Array(values.keys) where !planned.contains(key) {
+            forget(key)
+        }
+    }
+
+    private func startLiveData() {
         values = [:]
         failures = [:]
+        lastRead = [:]
+        pausedUntil = [:]
         silence = 0
-        slowIndex = 0
-        cycleCount = 0
         aspiration = AspirationDetector()
+        buildPlan()
 
         // Der erste Durchlauf liest alle Werte, danach beginnt die Anzeige.
-        poll(slowItems + fastItems) {
-            self.publishSensors(supported: supported, hasAdapterVoltage: hasAdapterVoltage)
+        poll(slowItems + mediumItems + fastItems) {
+            self.publishSensors()
             self.setPhase(.live)
             self.session?.continuation.yield(.connected)
             self.publishSample()
@@ -755,41 +921,30 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
-    private func publishSensors(supported: Set<UInt8>, hasAdapterVoltage: Bool) {
+    private func publishSensors() {
         func status(_ metric: TelemetryMetric) -> OBD2SensorStatus {
-            if let definition = profile.customPIDs.first(where: { $0.metric == metric }) {
+            if let definition = customPID(for: metric),
+               metric != .boost || configuration.preferCustomBoostPID || !isSupported(.manifoldPressure) {
                 return OBD2SensorStatus(
                     title: metric.title,
-                    request: definition.request,
+                    request: definition.normalizedCommand,
+                    // Noch nicht abgefragte Sonder-PIDs gelten erst nach einer Antwort als vorhanden.
                     isSupported: values[PollItem.custom(definition).key] != nil
                 )
             }
-            func standard(_ pid: StandardPID) -> OBD2SensorStatus {
-                OBD2SensorStatus(
-                    title: metric.title,
-                    request: pid.request,
-                    isSupported: supported.contains(pid.rawValue)
-                )
+            if metric == .voltage, hasAdapterVoltage {
+                return OBD2SensorStatus(title: metric.title, request: "ATRV", isSupported: true)
             }
-            switch metric {
-            case .boost: return standard(.manifoldPressure)
-            case .oilPressure:
-                return OBD2SensorStatus(title: metric.title, request: "kein Standard-PID", isSupported: false)
-            case .oilTemp: return standard(.oilTemperature)
-            case .coolantTemp: return standard(.coolantTemperature)
-            case .rpm: return standard(.engineRPM)
-            case .intakeTemp: return standard(.intakeAirTemperature)
-            case .voltage:
-                return hasAdapterVoltage
-                    ? OBD2SensorStatus(title: metric.title, request: "ATRV", isSupported: true)
-                    : standard(.controlModuleVoltage)
+            guard let pid = standardPID(for: metric) else {
+                return OBD2SensorStatus(title: metric.title, request: "nur Sonder-PID", isSupported: false)
             }
+            return OBD2SensorStatus(title: metric.title, request: pid.request, isSupported: isSupported(pid))
         }
 
         let ambient = OBD2SensorStatus(
             title: "Umgebungsdruck",
             request: StandardPID.ambientPressure.request,
-            isSupported: supported.contains(StandardPID.ambientPressure.rawValue)
+            isSupported: isSupported(.ambientPressure)
         )
         updateState { $0.sensors = TelemetryMetric.allCases.map(status) + [ambient] }
     }
@@ -799,6 +954,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private func waitForVehicle() {
         setPhase(.waitingForVehicle)
         values = [:]
+        updateState { $0.isBoostAtSensorLimit = false }
         waitingSince = ProcessInfo.processInfo.systemUptime
         standbyTimeouts = 0
         checkStandby()
@@ -838,20 +994,57 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
 
     // MARK: Live-Betrieb
 
-    /// Drehzahl und Ladedruck in jedem Durchlauf, von den trägen Werten jeweils
-    /// einer in jedem zweiten Durchlauf.
-    private func runCycle() {
-        var items = fastItems
-        if !slowItems.isEmpty, cycleCount.isMultiple(of: 2) || fastItems.isEmpty {
-            items.append(slowItems[slowIndex % slowItems.count])
-            slowIndex = (slowIndex + 1) % slowItems.count
-        }
-        cycleCount += 1
+    private func interval(of item: PollItem) -> TimeInterval {
+        if case .custom(let definition) = item { return definition.pollingIntervalSeconds }
+        return Self.slowInterval
+    }
 
+    private func isPaused(_ item: PollItem, at now: TimeInterval) -> Bool {
+        (pausedUntil[item.key] ?? 0) > now
+    }
+
+    /// Ladedruck und Drehzahl in jedem Durchlauf, dazu reihum ein mittlerer Wert
+    /// und höchstens ein fälliger träger Wert.
+    private func runCycle() {
+        if isPlanOutdated {
+            buildPlan()
+            publishSensors()
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // Liefert die bevorzugte Lade-Sonder-PID, wird 010B nicht zusätzlich gefragt.
+        let hasCustomBoost = (fastItems + slowItems).contains { item in
+            if case .custom(let definition) = item, definition.targetMetric == .boost {
+                return !isPaused(item, at: now) && values[item.key] != nil
+            }
+            return false
+        }
+        var items = fastItems.filter { item in
+            if hasCustomBoost, case .standard(.manifoldPressure) = item { return false }
+            return !isPaused(item, at: now)
+        }
+
+        let medium = mediumItems.filter { !isPaused($0, at: now) }
+        if !medium.isEmpty {
+            items.append(medium[mediumIndex % medium.count])
+            mediumIndex = (mediumIndex + 1) % medium.count
+        }
+
+        // Der am längsten überfällige träge Wert ist an der Reihe.
+        func overdue(_ item: PollItem) -> TimeInterval {
+            now - (lastRead[item.key] ?? 0) - interval(of: item)
+        }
+        if let next = slowItems
+            .filter({ !isPaused($0, at: now) && overdue($0) >= 0 })
+            .max(by: { overdue($0) < overdue($1) }) {
+            items.append(next)
+        }
+
+        let isIdle = items.isEmpty
         poll(items) {
             self.publishSample()
             // Lässt der Bluetooth-Queue Luft und bremst Adapter ohne schnelle Werte.
-            self.schedule(after: self.fastItems.isEmpty ? 0.5 : 0.01) { self.runCycle() }
+            self.schedule(after: isIdle ? 0.25 : (self.fastItems.isEmpty ? 0.1 : 0.01)) { self.runCycle() }
         }
     }
 
@@ -870,25 +1063,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     }
 
     private func read(_ item: PollItem, completion: @escaping () -> Void) {
-        func request(_ text: String, decode: @escaping ([[UInt8]]) -> Double?) {
-            sendRequest(text) { response in
-                var value: Double?
-                switch response {
-                case .data(let payloads):
-                    value = decode(payloads)
-                    self.silence = 0
-                case .rejected:
-                    // Auch ein "Nein" des Steuergeräts beweist, dass das Auto wach ist.
-                    self.silence = 0
-                case nil:
-                    self.silence += 2
-                default:
-                    self.silence += 1
-                }
-                self.store(value, for: item)
-                completion()
-            }
-        }
+        lastRead[item.key] = ProcessInfo.processInfo.systemUptime
 
         switch item {
         case .adapterVoltage:
@@ -905,18 +1080,141 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 completion()
             }
         case .standard(let pid):
-            request(pid.request) { OBD2HexParser.value(of: pid, in: $0) }
+            sendRequest(pid.request) { response in
+                var value: Double?
+                switch response {
+                case .data(let payloads):
+                    value = OBD2HexParser.value(of: pid, in: payloads)
+                    self.silence = 0
+                case .rejected:
+                    // Auch ein "Nein" des Steuergeräts beweist, dass das Auto wach ist.
+                    self.silence = 0
+                case nil:
+                    self.silence += 2
+                default:
+                    self.silence += 1
+                }
+                self.store(value, for: item)
+                completion()
+            }
         case .custom(let definition):
-            request(definition.request) { payloads in
-                payloads.lazy.compactMap { definition.decode($0) }.first
+            readCustom(definition, item: item, completion: completion)
+        }
+    }
+
+    /// Fehler einer Sonder-PID zählen nur für diese PID, nie gegen die Verbindung.
+    private func finishCustom(_ value: Double?, item: PollItem) {
+        store(value, for: item)
+        if value != nil {
+            silence = 0
+            pausedUntil[item.key] = nil
+        } else if (failures[item.key] ?? 0) >= Self.customFailureLimit {
+            values[item.key] = nil
+            pausedUntil[item.key] = ProcessInfo.processInfo.systemUptime + Self.customPause
+        }
+    }
+
+    private func requestCustom(_ definition: CustomPIDDefinition, completion: @escaping (Double?) -> Void) {
+        sendRequest(definition.normalizedCommand) { response in
+            guard case .data(let payloads) = response else {
+                completion(nil)
+                return
+            }
+            completion(payloads.lazy.compactMap { definition.decode($0) }.first)
+        }
+    }
+
+    private func readCustom(_ definition: CustomPIDDefinition, item: PollItem, completion: @escaping () -> Void) {
+        guard let header = definition.normalizedCANHeader else {
+            requestCustom(definition) { value in
+                self.finishCustom(value, item: item)
+                completion()
+            }
+            return
+        }
+        // Header gibt es nur auf CAN-Bussen.
+        guard (6...9).contains(protocolNumber) else {
+            finishCustom(nil, item: item)
+            completion()
+            return
+        }
+
+        func restoreAndFinish(_ value: Double?) {
+            restoreStandardHeader {
+                self.finishCustom(value, item: item)
+                completion()
+            }
+        }
+
+        sendExpectingOK("ATSH" + header) { accepted in
+            guard accepted else {
+                restoreAndFinish(nil)
+                return
+            }
+            guard let responseHeader = definition.normalizedResponseHeader else {
+                self.requestCustom(definition, completion: restoreAndFinish)
+                return
+            }
+            self.sendExpectingOK("ATCRA" + responseHeader) { accepted in
+                guard accepted else {
+                    restoreAndFinish(nil)
+                    return
+                }
+                self.requestCustom(definition, completion: restoreAndFinish)
             }
         }
     }
 
+    private func sendExpectingOK(_ command: String, completion: @escaping (Bool) -> Void) {
+        sendAdapterCommand(command) { reply in
+            guard case .text(let raw) = reply else {
+                completion(false)
+                return
+            }
+            completion(OBD2HexParser.cleanedLines(raw, command: command).contains("OK"))
+        }
+    }
+
+    /// Zurück zu normalem OBD2: Empfangsfilter aus, funktionaler Sende-Header.
+    private func restoreStandardHeader(completion: @escaping () -> Void) {
+        let header = protocolNumber == 7 || protocolNumber == 9 ? "ATSHDB33F1" : "ATSH7DF"
+
+        func setHeader() {
+            sendExpectingOK(header) { accepted in
+                if accepted {
+                    completion()
+                } else {
+                    self.resetAdapterSettings(completion: completion)
+                }
+            }
+        }
+
+        sendExpectingOK("ATCRA") { cleared in
+            if cleared {
+                setHeader()
+                return
+            }
+            // Manche Nachbauten kennen `ATCRA` ohne Angabe nicht.
+            self.sendExpectingOK("ATAR") { _ in setHeader() }
+        }
+    }
+
+    /// Letzter Ausweg ohne Verbindungsabbruch: Adapter auf Werkseinstellung.
+    private func resetAdapterSettings(completion: @escaping () -> Void) {
+        func run(_ commands: [String]) {
+            guard let command = commands.first else {
+                completion()
+                return
+            }
+            sendAdapterCommand(command) { _ in run(Array(commands.dropFirst())) }
+        }
+        run(["ATD", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0"])
+    }
+
     private var hasVehicleItems: Bool {
-        (fastItems + slowItems).contains {
-            if case .adapterVoltage = $0 { return false }
-            return true
+        (fastItems + mediumItems + slowItems).contains {
+            if case .standard = $0 { return true }
+            return false
         }
     }
 
@@ -938,8 +1236,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         func standard(_ pid: StandardPID) -> Double? {
             values[pid.request]
         }
-        let ambient = standard(.ambientPressure).map { $0 / 100 } ?? ambientFallback
-        let boost = standard(.manifoldPressure).map { BoostReading(manifoldKPa: $0, ambientBar: ambient) }
+        let ambient = standard(.ambientPressure).map { $0 / 100 } ?? configuration.ambientFallbackBar
+        var boost = standard(.manifoldPressure).map { BoostReading(manifoldKPa: $0, ambientBar: ambient) }
 
         var data = CarTelemetryData(
             timestamp: Date(),
@@ -949,11 +1247,17 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             coolantTemperature: standard(.coolantTemperature),
             engineRPM: standard(.engineRPM),
             intakeAirTemperature: standard(.intakeAirTemperature),
-            batteryVoltage: values[PollItem.adapterVoltage.key] ?? standard(.controlModuleVoltage)
+            batteryVoltage: values[PollItem.adapterVoltage.key] ?? standard(.controlModuleVoltage),
+            speed: standard(.vehicleSpeed),
+            engineLoad: standard(.engineLoad),
+            railPressure: standard(.fuelRailPressure)
         )
-        for definition in profile.customPIDs {
+        for definition in configuration.activeCustomPIDs {
             guard let value = values[PollItem.custom(definition).key] else { continue }
-            data[definition.metric] = definition.isAbsolutePressure ? value - ambient : value
+            let metric = definition.targetMetric
+            data[metric] = metric == .boost && definition.isAbsolutePressure ? value - ambient : value
+            // Der Wert stammt nicht vom Standardsensor, dessen Anschlag zählt dann nicht.
+            if metric == .boost { boost = nil }
         }
 
         if let pressure = data.boostPressure, let rpm = data.engineRPM {
@@ -985,7 +1289,7 @@ extension OBD2BLEDataSource: CBCentralManagerDelegate {
         case .poweredOn: problem = nil
         case .poweredOff: problem = "Bluetooth ist ausgeschaltet."
         case .unauthorized:
-            problem = "Bluetooth ist für BoostMonitor nicht erlaubt. Aktiviere es in den iOS-Einstellungen unter BoostMonitor."
+            problem = "Bluetooth ist für PurrSpec nicht erlaubt. Aktiviere es in den iOS-Einstellungen unter PurrSpec."
         case .unsupported: problem = "Dieses Gerät unterstützt kein Bluetooth LE."
         case .resetting, .unknown: problem = "Bluetooth startet neu …"
         @unknown default: problem = "Bluetooth ist nicht verfügbar."
@@ -997,6 +1301,7 @@ extension OBD2BLEDataSource: CBCentralManagerDelegate {
             resetLink()
             peripheral = nil
             peripherals = [:]
+            clearVehicleState()
             updateState { $0.isScanning = false }
             if session != nil { setPhase(.connecting) }
             return
@@ -1073,6 +1378,7 @@ extension OBD2BLEDataSource: CBCentralManagerDelegate {
         guard lost.identifier == peripheral?.identifier else { return }
         resetLink()
         peripheral = nil
+        clearVehicleState()
         guard session != nil else { return }
         setPhase(.connecting)
         if retryDelay > 0 {

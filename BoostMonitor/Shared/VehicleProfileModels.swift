@@ -1,0 +1,530 @@
+import Foundation
+
+// MARK: - Sonder-PID
+
+/// Herstellerspezifische Leseabfrage, zum Beispiel Getriebeöltemperatur über Modus 22.
+///
+/// Die Formel rechnet die Datenbytes `A`…`D` in die Basiseinheit um (bar, °C,
+/// U/min, km/h, % oder Volt).
+struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
+    /// Nur lesende Dienste sind erlaubt. Schreib- und Stellbefehle werden nie gesendet.
+    static let readModes: Set<String> = ["01", "09", "1A", "21", "22"]
+    static let defaultInterval = 3.0
+
+    var id = UUID()
+    var name = "Sonder-PID"
+    var targetMetric: TelemetryMetric = .transmissionTemp
+    var isEnabled = true
+    /// Vollständige Abfrage als Hex-Text: Modus und PID.
+    var command = ""
+    /// Sende-Header für `ATSH`, zum Beispiel "7E1". `nil` = normale Abfrage.
+    var canHeader: String?
+    /// Empfangsfilter für `ATCRA`, zum Beispiel "7E9".
+    var responseHeader: String?
+    /// Mindestanzahl Datenbytes, `nil` = keine Vorgabe.
+    var expectedByteCount: Int?
+    var formula = "A"
+    var pollingIntervalSeconds = CustomPIDDefinition.defaultInterval
+    var unitConversionNote = ""
+    /// Nur Ladedruck: Die Formel liefert den Absolutdruck, der Umgebungsdruck wird abgezogen.
+    var isAbsolutePressure = false
+
+    init() {}
+
+    private static func hexText(_ text: String?) -> String {
+        String((text ?? "").uppercased().filter { !$0.isWhitespace })
+    }
+
+    private static func isHex(_ text: String) -> Bool {
+        !text.isEmpty && text.allSatisfy(\.isHexDigit)
+    }
+
+    /// Befehl ohne Leerzeichen in Großbuchstaben.
+    var normalizedCommand: String { Self.hexText(command) }
+
+    var normalizedCANHeader: String? {
+        let text = Self.hexText(canHeader)
+        return text.isEmpty ? nil : text
+    }
+
+    var normalizedResponseHeader: String? {
+        let text = Self.hexText(responseHeader)
+        return text.isEmpty ? nil : text
+    }
+
+    /// Erster Fehler der Definition, `nil` wenn sie gesendet werden darf.
+    var validationError: String? {
+        let request = normalizedCommand
+        guard Self.isHex(request), request.count.isMultiple(of: 2), (4...12).contains(request.count) else {
+            return "Der Befehl muss aus 4 bis 12 Hex-Zeichen bestehen, zum Beispiel 22 xx xx."
+        }
+        guard Self.readModes.contains(String(request.prefix(2))) else {
+            return "Erlaubt sind nur Lese-Dienste (01, 09, 1A, 21, 22)."
+        }
+        if let header = normalizedCANHeader, !(Self.isHex(header) && [3, 6].contains(header.count)) {
+            return "Der CAN-Header braucht 3 oder 6 Hex-Zeichen, zum Beispiel 7E1."
+        }
+        if let header = normalizedResponseHeader {
+            guard Self.isHex(header), [3, 8].contains(header.count) else {
+                return "Der Antwort-Header braucht 3 oder 8 Hex-Zeichen, zum Beispiel 7E9."
+            }
+            guard normalizedCANHeader != nil else {
+                return "Ein Antwort-Header braucht auch einen CAN-Header."
+            }
+        }
+        if let error = FormulaEvaluator.syntaxError(in: formula) {
+            return error.message
+        }
+        return nil
+    }
+
+    /// Grober Plausibilitätsbereich je Zielgröße, damit Unsinn nicht angezeigt wird.
+    var plausibleRange: ClosedRange<Double> {
+        switch targetMetric {
+        case .boost: return isAbsolutePressure ? 0...8 : -1.5...6
+        case .oilPressure: return 0...20
+        case .oilTemp, .coolantTemp, .intakeTemp, .transmissionTemp: return -60...250
+        case .rpm: return 0...12_000
+        case .voltage: return 0...40
+        case .speed: return 0...450
+        case .engineLoad: return 0...100.5
+        case .railPressure: return 0...3_500
+        }
+    }
+
+    /// Rechnet die Datenbytes einer Antwort um. `nil` bei jeder Art von Fehler.
+    func decode(_ bytes: [UInt8]) -> Double? {
+        if let expectedByteCount, bytes.count < expectedByteCount { return nil }
+        guard case .success(let value) = FormulaEvaluator.evaluate(formula, bytes: bytes),
+              plausibleRange.contains(value) else { return nil }
+        return value
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, targetMetric, isEnabled, command, canHeader, responseHeader
+        case expectedByteCount, formula, pollingIntervalSeconds, unitConversionNote, isAbsolutePressure
+    }
+
+    init(from decoder: any Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? container.decode(UUID.self, forKey: .id)) ?? id
+        name = (try? container.decode(String.self, forKey: .name)) ?? name
+        // Ohne gültige Zielgröße darf der Wert nirgends landen.
+        if let metric = (try? container.decode(String.self, forKey: .targetMetric))
+            .flatMap(TelemetryMetric.init(rawValue:)) {
+            targetMetric = metric
+            isEnabled = (try? container.decode(Bool.self, forKey: .isEnabled)) ?? true
+        } else {
+            isEnabled = false
+        }
+        command = (try? container.decode(String.self, forKey: .command)) ?? command
+        canHeader = try? container.decode(String.self, forKey: .canHeader)
+        responseHeader = try? container.decode(String.self, forKey: .responseHeader)
+        expectedByteCount = try? container.decode(Int.self, forKey: .expectedByteCount)
+        formula = (try? container.decode(String.self, forKey: .formula)) ?? formula
+        let interval = (try? container.decode(Double.self, forKey: .pollingIntervalSeconds))
+            ?? Self.defaultInterval
+        pollingIntervalSeconds = interval.isFinite ? min(max(interval, 0.2), 60) : Self.defaultInterval
+        unitConversionNote = (try? container.decode(String.self, forKey: .unitConversionNote)) ?? ""
+        isAbsolutePressure = (try? container.decode(Bool.self, forKey: .isAbsolutePressure)) ?? false
+    }
+}
+
+// MARK: - Kraftstoff
+
+enum FuelType: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case gasoline
+    case diesel
+    case hybrid
+    case other
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .gasoline: return "Benzin"
+        case .diesel: return "Diesel"
+        case .hybrid: return "Hybrid"
+        case .other: return "Sonstige"
+        }
+    }
+}
+
+// MARK: - Skalen
+
+/// Instrumentenskalen und Shift-Light eines Fahrzeugs, immer in Basiseinheiten.
+struct VehicleScales: Codable, Hashable, Sendable {
+    var boostMinBar = -1.0
+    var boostMaxBar = 2.0
+    var oilPressureMaxBar = 7.0
+    var rpmMax = 8_000.0
+    var shiftLightStartRpm = 3_100.0
+    var shiftLightRedlineRpm = 6_200.0
+    var shiftLightBoostMaxBar = 1.35
+    var railPressureMaxBar = 2_200.0
+    var oilTempMinC = 40.0
+    var oilTempMaxC = 160.0
+    var coolantTempMinC = 40.0
+    var coolantTempMaxC = 130.0
+    var transmissionTempMinC = 40.0
+    var transmissionTempMaxC = 160.0
+    var intakeTempMinC = 0.0
+    var intakeTempMaxC = 80.0
+    var voltageMin = 10.0
+    var voltageMax = 16.0
+    var speedMax = 300.0
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case boostMinBar, boostMaxBar, oilPressureMaxBar, rpmMax
+        case shiftLightStartRpm, shiftLightRedlineRpm, shiftLightBoostMaxBar, railPressureMaxBar
+        case oilTempMinC, oilTempMaxC, coolantTempMinC, coolantTempMaxC
+        case transmissionTempMinC, transmissionTempMaxC, intakeTempMinC, intakeTempMaxC
+        case voltageMin, voltageMax, speedMax
+    }
+
+    init(from decoder: any Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read(_ key: CodingKeys, _ fallback: Double) -> Double {
+            (try? container.decode(Double.self, forKey: key)) ?? fallback
+        }
+        boostMinBar = read(.boostMinBar, boostMinBar)
+        boostMaxBar = read(.boostMaxBar, boostMaxBar)
+        oilPressureMaxBar = read(.oilPressureMaxBar, oilPressureMaxBar)
+        rpmMax = read(.rpmMax, rpmMax)
+        shiftLightStartRpm = read(.shiftLightStartRpm, shiftLightStartRpm)
+        shiftLightRedlineRpm = read(.shiftLightRedlineRpm, shiftLightRedlineRpm)
+        shiftLightBoostMaxBar = read(.shiftLightBoostMaxBar, shiftLightBoostMaxBar)
+        railPressureMaxBar = read(.railPressureMaxBar, railPressureMaxBar)
+        oilTempMinC = read(.oilTempMinC, oilTempMinC)
+        oilTempMaxC = read(.oilTempMaxC, oilTempMaxC)
+        coolantTempMinC = read(.coolantTempMinC, coolantTempMinC)
+        coolantTempMaxC = read(.coolantTempMaxC, coolantTempMaxC)
+        transmissionTempMinC = read(.transmissionTempMinC, transmissionTempMinC)
+        transmissionTempMaxC = read(.transmissionTempMaxC, transmissionTempMaxC)
+        intakeTempMinC = read(.intakeTempMinC, intakeTempMinC)
+        intakeTempMaxC = read(.intakeTempMaxC, intakeTempMaxC)
+        voltageMin = read(.voltageMin, voltageMin)
+        voltageMax = read(.voltageMax, voltageMax)
+        speedMax = read(.speedMax, speedMax)
+    }
+
+    /// Sorgt dafür, dass jede Skala eine sinnvolle Breite hat.
+    func sanitized() -> VehicleScales {
+        var result = self
+        func clamp(_ value: Double, _ range: ClosedRange<Double>) -> Double {
+            value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : range.lowerBound
+        }
+        func pair(_ lower: inout Double, _ upper: inout Double, _ range: ClosedRange<Double>, width: Double) {
+            lower = clamp(lower, range.lowerBound...(range.upperBound - width))
+            upper = clamp(upper, (lower + width)...range.upperBound)
+        }
+        pair(&result.boostMinBar, &result.boostMaxBar, -2...8, width: 0.5)
+        result.oilPressureMaxBar = clamp(oilPressureMaxBar, 1...20)
+        result.rpmMax = clamp(rpmMax, 2_000...14_000)
+        pair(&result.shiftLightStartRpm, &result.shiftLightRedlineRpm, 500...14_000, width: 100)
+        result.shiftLightBoostMaxBar = clamp(shiftLightBoostMaxBar, 0.1...8)
+        result.railPressureMaxBar = clamp(railPressureMaxBar, 10...3_500)
+        pair(&result.oilTempMinC, &result.oilTempMaxC, -40...250, width: 10)
+        pair(&result.coolantTempMinC, &result.coolantTempMaxC, -40...250, width: 10)
+        pair(&result.transmissionTempMinC, &result.transmissionTempMaxC, -40...250, width: 10)
+        pair(&result.intakeTempMinC, &result.intakeTempMaxC, -40...250, width: 10)
+        pair(&result.voltageMin, &result.voltageMax, 0...40, width: 1)
+        result.speedMax = clamp(speedMax, 50...450)
+        return result
+    }
+}
+
+// MARK: - Warnschwellen
+
+/// Warnschwellen eines Fahrzeugs. `nil` bedeutet: Dafür wird nie gewarnt.
+struct VehicleLimits: Codable, Hashable, Sendable {
+    var warmUpOilTempC: Double? = 70
+    var oilTempCautionC: Double? = 125
+    var oilTempCriticalC: Double? = 135
+    var coolantTempCautionC: Double? = 108
+    var coolantTempCriticalC: Double? = 115
+    var transmissionTempCautionC: Double? = 110
+    var transmissionTempCriticalC: Double? = 125
+    var intakeTempCautionC: Double? = 60
+    var intakeTempCriticalC: Double? = 75
+    var boostWarningBar: Double? = 1.7
+    var rpmWarningRpm: Double? = 6_800
+    var oilPressureWarningEnabled = true
+    var oilPressureWarningLowBar: Double? = 1.0
+    var voltageLowRunningV: Double? = 12.0
+    var voltageLowIdleV: Double? = 11.8
+    var voltageHighV: Double? = 15.2
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case warmUpOilTempC, oilTempCautionC, oilTempCriticalC, coolantTempCautionC, coolantTempCriticalC
+        case transmissionTempCautionC, transmissionTempCriticalC, intakeTempCautionC, intakeTempCriticalC
+        case boostWarningBar, rpmWarningRpm, oilPressureWarningEnabled, oilPressureWarningLowBar
+        case voltageLowRunningV, voltageLowIdleV, voltageHighV
+    }
+
+    /// Ein fehlender Eintrag erhält den Standard, ein ausdrückliches `null` bleibt "aus".
+    init(from decoder: any Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read(_ key: CodingKeys, _ fallback: Double?) -> Double? {
+            guard container.contains(key) else { return fallback }
+            return try? container.decode(Double.self, forKey: key)
+        }
+        warmUpOilTempC = read(.warmUpOilTempC, warmUpOilTempC)
+        oilTempCautionC = read(.oilTempCautionC, oilTempCautionC)
+        oilTempCriticalC = read(.oilTempCriticalC, oilTempCriticalC)
+        coolantTempCautionC = read(.coolantTempCautionC, coolantTempCautionC)
+        coolantTempCriticalC = read(.coolantTempCriticalC, coolantTempCriticalC)
+        transmissionTempCautionC = read(.transmissionTempCautionC, transmissionTempCautionC)
+        transmissionTempCriticalC = read(.transmissionTempCriticalC, transmissionTempCriticalC)
+        intakeTempCautionC = read(.intakeTempCautionC, intakeTempCautionC)
+        intakeTempCriticalC = read(.intakeTempCriticalC, intakeTempCriticalC)
+        boostWarningBar = read(.boostWarningBar, boostWarningBar)
+        rpmWarningRpm = read(.rpmWarningRpm, rpmWarningRpm)
+        oilPressureWarningEnabled = (try? container.decode(Bool.self, forKey: .oilPressureWarningEnabled)) ?? true
+        oilPressureWarningLowBar = read(.oilPressureWarningLowBar, oilPressureWarningLowBar)
+        voltageLowRunningV = read(.voltageLowRunningV, voltageLowRunningV)
+        voltageLowIdleV = read(.voltageLowIdleV, voltageLowIdleV)
+        voltageHighV = read(.voltageHighV, voltageHighV)
+    }
+
+    /// Schreibt auch `nil` als `null`, damit "aus" beim Laden erhalten bleibt.
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(warmUpOilTempC, forKey: .warmUpOilTempC)
+        try container.encode(oilTempCautionC, forKey: .oilTempCautionC)
+        try container.encode(oilTempCriticalC, forKey: .oilTempCriticalC)
+        try container.encode(coolantTempCautionC, forKey: .coolantTempCautionC)
+        try container.encode(coolantTempCriticalC, forKey: .coolantTempCriticalC)
+        try container.encode(transmissionTempCautionC, forKey: .transmissionTempCautionC)
+        try container.encode(transmissionTempCriticalC, forKey: .transmissionTempCriticalC)
+        try container.encode(intakeTempCautionC, forKey: .intakeTempCautionC)
+        try container.encode(intakeTempCriticalC, forKey: .intakeTempCriticalC)
+        try container.encode(boostWarningBar, forKey: .boostWarningBar)
+        try container.encode(rpmWarningRpm, forKey: .rpmWarningRpm)
+        try container.encode(oilPressureWarningEnabled, forKey: .oilPressureWarningEnabled)
+        try container.encode(oilPressureWarningLowBar, forKey: .oilPressureWarningLowBar)
+        try container.encode(voltageLowRunningV, forKey: .voltageLowRunningV)
+        try container.encode(voltageLowIdleV, forKey: .voltageLowIdleV)
+        try container.encode(voltageHighV, forKey: .voltageHighV)
+    }
+}
+
+// MARK: - Fahrzeug-Profil
+
+/// Ein Fahrzeug mit Skalen, Warnschwellen, Sonder-PIDs und optional eigenem Layout.
+struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
+    static let shortNameLength = 16
+
+    var id = UUID()
+    var name = "Standard"
+    var notes = ""
+    var fuelType: FuelType = .gasoline
+    var linkedVIN: String?
+    var linkedAdapterIdentifier: String?
+    var resetPeaksOnSwitch = true
+
+    var scales = VehicleScales()
+    var limits = VehicleLimits()
+
+    var ambientPressureFallbackBar = 1.013
+    var preferCustomBoostPID = false
+    var customPIDs: [CustomPIDDefinition] = []
+
+    var usesOwnLayout = false
+    /// Gilt nur, wenn `usesOwnLayout` an ist.
+    var layout: MetricLayout?
+
+    init(name: String = "Standard") {
+        self.name = name
+    }
+
+    /// Kurzname für die Live Activity.
+    var shortName: String {
+        String(name.prefix(Self.shortNameLength))
+    }
+
+    /// FIN in Vergleichsform, `nil` wenn keine oder keine gültige hinterlegt ist.
+    static func normalizedVIN(_ text: String?) -> String? {
+        let cleaned = (text ?? "").uppercased().filter { !$0.isWhitespace }
+        guard cleaned.count == 17, cleaned.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            return nil
+        }
+        return String(cleaned)
+    }
+
+    func sanitized() -> VehicleProfile {
+        var result = self
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.name = trimmed.isEmpty ? "Fahrzeug" : String(trimmed.prefix(60))
+        result.linkedVIN = Self.normalizedVIN(linkedVIN)
+        result.scales = scales.sanitized()
+        result.ambientPressureFallbackBar = ambientPressureFallbackBar.isFinite
+            ? min(max(ambientPressureFallbackBar, 0.5), 1.15)
+            : 1.013
+        return result
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, notes, fuelType, linkedVIN, linkedAdapterIdentifier, resetPeaksOnSwitch
+        case scales, limits, ambientPressureFallbackBar, preferCustomBoostPID, customPIDs
+        case usesOwnLayout, layout
+    }
+
+    /// Fehlende Einträge erhalten den Standard. Nur der Name ist Pflicht, damit
+    /// beliebige JSON-Dateien nicht als Profil durchgehen.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(name: try container.decode(String.self, forKey: .name))
+        id = (try? container.decode(UUID.self, forKey: .id)) ?? id
+        notes = (try? container.decode(String.self, forKey: .notes)) ?? ""
+        fuelType = (try? container.decode(FuelType.self, forKey: .fuelType)) ?? .other
+        linkedVIN = try? container.decode(String.self, forKey: .linkedVIN)
+        linkedAdapterIdentifier = try? container.decode(String.self, forKey: .linkedAdapterIdentifier)
+        resetPeaksOnSwitch = (try? container.decode(Bool.self, forKey: .resetPeaksOnSwitch)) ?? true
+        scales = (try? container.decode(VehicleScales.self, forKey: .scales)) ?? VehicleScales()
+        limits = (try? container.decode(VehicleLimits.self, forKey: .limits)) ?? VehicleLimits()
+        ambientPressureFallbackBar = (try? container.decode(Double.self, forKey: .ambientPressureFallbackBar))
+            ?? 1.013
+        preferCustomBoostPID = (try? container.decode(Bool.self, forKey: .preferCustomBoostPID)) ?? false
+        customPIDs = (try? container.decode([CustomPIDDefinition].self, forKey: .customPIDs)) ?? []
+        usesOwnLayout = (try? container.decode(Bool.self, forKey: .usesOwnLayout)) ?? false
+        layout = try? container.decode(MetricLayout.self, forKey: .layout)
+    }
+}
+
+// MARK: - Vorlagen
+
+enum VehicleTemplate: String, CaseIterable, Identifiable, Sendable {
+    case everyday
+    case sportyPetrol
+    case dieselSUV
+    case track
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .everyday: return "Alltag / Serie (Standard)"
+        case .sportyPetrol: return "Turbobenziner sportlich (z. B. Golf 7 R)"
+        case .dieselSUV: return "Diesel SUV / 3.0 TDI–CDI (z. B. Q7 / GLK)"
+        case .track: return "Tracktool / Stark getunt"
+        }
+    }
+
+    private static let disclaimer = "Richtwerte. Es gelten die Vorgaben von Hersteller bzw. Tuner."
+
+    func makeProfile() -> VehicleProfile {
+        var profile = VehicleProfile(name: title)
+        profile.notes = Self.disclaimer
+        switch self {
+        case .everyday:
+            profile.name = "Alltag / Serie"
+            profile.apply(boostMax: 1.5, boostShift: 1.2, boostWarn: 1.4)
+            profile.apply(rpmMax: 6_500, start: 4_000, redline: 6_000, warn: 6_300)
+        case .sportyPetrol:
+            profile.name = "Turbobenziner sportlich"
+            profile.apply(boostMax: 2.0, boostShift: 1.6, boostWarn: 1.8)
+            profile.apply(rpmMax: 7_200, start: 4_200, redline: 6_700, warn: 6_900)
+            profile.useLayout(
+                visible: [.boost, .rpm, .oilTemp, .coolantTemp, .intakeTemp, .voltage],
+                carPlay: [.boost, .rpm, .coolantTemp, .intakeTemp]
+            )
+        case .dieselSUV:
+            profile.name = "Diesel SUV 3.0"
+            profile.fuelType = .diesel
+            profile.apply(boostMax: 2.2, boostShift: 1.8, boostWarn: 2.0)
+            profile.apply(rpmMax: 5_000, start: 2_800, redline: 4_400, warn: 4_600)
+            profile.scales.railPressureMaxBar = 2_000
+            profile.useLayout(
+                visible: [.boost, .rpm, .railPressure, .coolantTemp, .intakeTemp, .engineLoad, .voltage],
+                carPlay: [.boost, .rpm, .railPressure, .coolantTemp]
+            )
+        case .track:
+            profile.name = "Tracktool"
+            profile.apply(boostMax: 3.0, boostShift: 2.4, boostWarn: 2.7)
+            profile.apply(rpmMax: 8_200, start: 5_000, redline: 7_800, warn: 8_000)
+            profile.preferCustomBoostPID = true
+            profile.notes = Self.disclaimer
+                + " Ladedruck über 1,5 bar braucht eine Sonder-PID, weil der Standard bei 255 kPa endet."
+        }
+        return profile
+    }
+}
+
+private extension VehicleProfile {
+    mutating func apply(boostMax: Double, boostShift: Double, boostWarn: Double) {
+        scales.boostMaxBar = boostMax
+        scales.shiftLightBoostMaxBar = boostShift
+        limits.boostWarningBar = boostWarn
+    }
+
+    mutating func apply(rpmMax: Double, start: Double, redline: Double, warn: Double) {
+        scales.rpmMax = rpmMax
+        scales.shiftLightStartRpm = start
+        scales.shiftLightRedlineRpm = redline
+        limits.rpmWarningRpm = warn
+    }
+
+    mutating func useLayout(visible: [TelemetryMetric], carPlay: [TelemetryMetric]) {
+        usesOwnLayout = true
+        layout = MetricLayout(visible: visible, carPlay: carPlay)
+    }
+}
+
+// MARK: - Instrumentenskalen
+
+extension VehicleProfile {
+    /// Grenzen der Skala in der Basiseinheit.
+    func range(for metric: TelemetryMetric) -> ClosedRange<Double> {
+        let s = scales.sanitized()
+        switch metric {
+        case .boost: return s.boostMinBar...s.boostMaxBar
+        case .oilPressure: return 0...s.oilPressureMaxBar
+        case .oilTemp: return s.oilTempMinC...s.oilTempMaxC
+        case .coolantTemp: return s.coolantTempMinC...s.coolantTempMaxC
+        case .rpm: return 0...s.rpmMax
+        case .intakeTemp: return s.intakeTempMinC...s.intakeTempMaxC
+        case .voltage: return s.voltageMin...s.voltageMax
+        case .speed: return 0...s.speedMax
+        case .engineLoad: return 0...100
+        case .railPressure: return 0...s.railPressureMaxBar
+        case .transmissionTemp: return s.transmissionTempMinC...s.transmissionTempMaxC
+        }
+    }
+
+    /// Skala in der angezeigten Einheit. Unveränderte Bereiche behalten die
+    /// gewohnte Teilung.
+    func scale(for metric: TelemetryMetric, settings: DisplaySettings) -> MetricScale {
+        let range = range(for: metric)
+        let spec = metric.spec
+        if range.lowerBound == spec.scale.minimum, range.upperBound == spec.scale.maximum {
+            return settings.scale(for: metric)
+        }
+        var lower = settings.converted(range.lowerBound, for: metric)
+        var upper = settings.converted(range.upperBound, for: metric)
+        let isConverted = lower != range.lowerBound || upper != range.upperBound
+        let step = Self.niceStep((upper - lower) / 8)
+        if isConverted {
+            // Umgerechnete Grenzen auf glatte Zahlen aufweiten.
+            lower = (lower / step).rounded(.down) * step
+            upper = (upper / step).rounded(.up) * step
+        }
+        return MetricScale(lower, upper, step: step, minor: 5)
+    }
+
+    /// Kleinste "runde" Schrittweite, die mindestens so groß wie `raw` ist.
+    private static func niceStep(_ raw: Double) -> Double {
+        guard raw.isFinite, raw > 0 else { return 1 }
+        let magnitude = pow(10.0, floor(log10(raw)))
+        let factors: [Double] = [1, 2, 2.5, 5, 10]
+        let factor = factors.first { $0 * magnitude >= raw - magnitude * 1e-9 } ?? 10
+        return factor * magnitude
+    }
+}

@@ -5,6 +5,8 @@ import Foundation
 /// Ereignisse, die eine Datenquelle liefert.
 enum TelemetryEvent: Sendable {
     case connected
+    /// Die FIN wurde nach dem Verbindungsaufbau erkannt.
+    case vehicleIdentified(String)
     case sample(CarTelemetryData)
     case disconnected(reason: String?)
 }
@@ -219,6 +221,13 @@ private struct EngineSimulation {
         let oilPressureFault = activeFault == .lowOilPressure ? 0.3 : 1
         let voltageFault = activeFault == .lowVoltage ? 2.3 : 0
 
+        let engineLoad = min(max(load * 100 + Self.noise(1), 0), 100)
+        let speed = max((rpm - 850) / 32 + Self.noise(0.5), 0)
+        let railPressure = 320 + load * 1_400 + Self.noise(8)
+        // Das Getriebeöl wird etwas langsamer warm als das Motoröl.
+        let transmissionTemperature = Self.ambientTemperature
+            + (oilTemperature - Self.ambientTemperature) * 0.88 + Self.noise(0.2)
+
         return CarTelemetryData(
             timestamp: Date(),
             boostPressure: boost + Self.noise(0.015),
@@ -227,7 +236,11 @@ private struct EngineSimulation {
             coolantTemperature: coolantTemperature + Self.noise(0.2) + coolantFault,
             engineRPM: rpm + Self.noise(20),
             intakeAirTemperature: intakeTemperature + Self.noise(0.2),
-            batteryVoltage: 14.2 - load * 0.2 + Self.noise(0.03) - voltageFault
+            batteryVoltage: 14.2 - load * 0.2 + Self.noise(0.03) - voltageFault,
+            speed: speed,
+            engineLoad: engineLoad,
+            railPressure: railPressure,
+            transmissionTemperature: transmissionTemperature
         )
     }
 

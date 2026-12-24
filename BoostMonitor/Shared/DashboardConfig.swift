@@ -62,6 +62,13 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case rpm
     case intakeTemp
     case voltage
+    case speed
+    case engineLoad
+    case railPressure
+    case transmissionTemp
+
+    /// In Phase 4.5 neu. Sie sind zunächst ausgeblendet, damit bestehende Layouts gleich bleiben.
+    static let addedInPhase45: Set<TelemetryMetric> = [.speed, .engineLoad, .railPressure, .transmissionTemp]
 
     var id: String { rawValue }
 
@@ -122,6 +129,38 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
                 scale: MetricScale(10, 16, step: 1, minor: 5),
                 alternateScale: nil,
                 smoothingWindow: 8
+            )
+        case .speed:
+            return MetricSpec(
+                title: "Geschwindigkeit", shortLabel: "TEMPO", symbolName: "car.side",
+                unit: "km/h", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 300, step: 50, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .engineLoad:
+            return MetricSpec(
+                title: "Motorlast", shortLabel: "LAST", symbolName: "engine.combustion",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 100, step: 20, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 4
+            )
+        case .railPressure:
+            return MetricSpec(
+                title: "Raildruck", shortLabel: "RAIL", symbolName: "fuelpump.fill",
+                unit: "bar", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 2_200, step: 500, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 4
+            )
+        case .transmissionTemp:
+            return MetricSpec(
+                title: "Getriebetemperatur", shortLabel: "GETR.", symbolName: "gearshape.2",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(40, 160, step: 20, minor: 4),
+                alternateScale: MetricScale(100, 320, step: 40, minor: 4),
+                smoothingWindow: 4
             )
         }
     }
@@ -194,6 +233,52 @@ enum ShiftLightSource: String, CaseIterable, Codable, Hashable, Identifiable, Se
     }
 }
 
+// MARK: - Werte-Layout
+
+/// Auswahl und Anordnung der Werte. Wird für Fahrzeuge mit eigenem Layout gespeichert.
+struct MetricLayout: Codable, Hashable, Sendable {
+    var metricOrder: [TelemetryMetric]
+    var hiddenMetrics: Set<TelemetryMetric>
+    var primaryMetric: TelemetryMetric
+    var secondaryMetric: TelemetryMetric
+    var chartMetrics: Set<TelemetryMetric>
+    var carPlayMetrics: [TelemetryMetric]
+
+    /// Layout, das genau `visible` in dieser Reihenfolge zeigt.
+    init(visible: [TelemetryMetric], carPlay: [TelemetryMetric]) {
+        let shown = visible.isEmpty ? [TelemetryMetric.boost] : visible
+        metricOrder = shown + TelemetryMetric.allCases.filter { !shown.contains($0) }
+        hiddenMetrics = Set(TelemetryMetric.allCases.filter { !shown.contains($0) })
+        primaryMetric = shown.first ?? .boost
+        secondaryMetric = shown.dropFirst().first ?? .rpm
+        chartMetrics = Set(shown.prefix(2))
+        carPlayMetrics = DashboardConfig.normalizedCarPlayMetrics(carPlay)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case metricOrder, hiddenMetrics, primaryMetric, secondaryMetric, chartMetrics, carPlayMetrics
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func read(_ key: CodingKeys) -> [TelemetryMetric] {
+            ((try? container.decode([String].self, forKey: key)) ?? [])
+                .compactMap(TelemetryMetric.init(rawValue:))
+        }
+        var order: [TelemetryMetric] = []
+        for metric in read(.metricOrder) + TelemetryMetric.allCases where !order.contains(metric) {
+            order.append(metric)
+        }
+        metricOrder = order
+        let hidden = Set(read(.hiddenMetrics))
+        hiddenMetrics = hidden.count < order.count ? hidden : []
+        primaryMetric = (try? container.decode(TelemetryMetric.self, forKey: .primaryMetric)) ?? .boost
+        secondaryMetric = (try? container.decode(TelemetryMetric.self, forKey: .secondaryMetric)) ?? .rpm
+        chartMetrics = Set(read(.chartMetrics))
+        carPlayMetrics = DashboardConfig.normalizedCarPlayMetrics(read(.carPlayMetrics))
+    }
+}
+
 // MARK: - Dashboard-Konfiguration
 
 /// Design und Layout. Wird als JSON in den normalen UserDefaults gespeichert.
@@ -213,7 +298,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     var layout: DashboardLayoutPreset = .classic
     private(set) var metricOrder: [TelemetryMetric] = TelemetryMetric.allCases
     /// Gespeichert werden die ausgeblendeten Werte, damit neue Sensoren sofort sichtbar sind.
-    private(set) var hiddenMetrics: Set<TelemetryMetric> = []
+    private(set) var hiddenMetrics: Set<TelemetryMetric> = TelemetryMetric.addedInPhase45
     private(set) var primaryMetric: TelemetryMetric = .boost
     private(set) var secondaryMetric: TelemetryMetric = .oilPressure
     private(set) var chartMetrics: Set<TelemetryMetric> = [.boost, .oilTemp]
@@ -233,6 +318,27 @@ struct DashboardConfig: Codable, Hashable, Sendable {
 
     var typography: Typography {
         Typography(style: fontStyle, weight: fontWeight, scale: textScale)
+    }
+
+    /// Die Teile der Konfiguration, die ein Fahrzeug-Profil überschreiben darf.
+    var metricLayout: MetricLayout {
+        get {
+            var result = MetricLayout(visible: visibleMetrics, carPlay: carPlayMetrics)
+            result.metricOrder = metricOrder
+            result.hiddenMetrics = hiddenMetrics
+            result.primaryMetric = primaryMetric
+            result.secondaryMetric = secondaryMetric
+            result.chartMetrics = chartMetrics
+            return result
+        }
+        set {
+            metricOrder = newValue.metricOrder
+            hiddenMetrics = newValue.hiddenMetrics
+            primaryMetric = newValue.primaryMetric
+            secondaryMetric = newValue.secondaryMetric
+            chartMetrics = newValue.chartMetrics
+            carPlayMetrics = newValue.carPlayMetrics
+        }
     }
 
     // MARK: Sichtbarkeit und Reihenfolge
@@ -386,8 +492,13 @@ struct DashboardConfig: Codable, Hashable, Sendable {
             }
             metricOrder = order
         }
-        if let stored = readMetrics(.hiddenMetrics), stored.count < TelemetryMetric.allCases.count {
-            hiddenMetrics = Set(stored)
+        if let stored = readMetrics(.hiddenMetrics) {
+            // Werte, die die gespeicherte Konfiguration noch nicht kannte, bleiben ausgeblendet.
+            let known = Set(readMetrics(.metricOrder) ?? [])
+            let hidden = Set(stored).union(TelemetryMetric.addedInPhase45.subtracting(known))
+            if hidden.count < TelemetryMetric.allCases.count {
+                hiddenMetrics = hidden
+            }
         }
         if let stored = readMetrics(.chartMetrics) {
             chartMetrics = Set(stored)

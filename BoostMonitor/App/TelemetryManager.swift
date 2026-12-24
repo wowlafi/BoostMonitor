@@ -74,38 +74,23 @@ enum AmbientPressureFallback: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Vom Nutzer einstellbare Schwellen, immer in °C gespeichert.
-struct WarningThresholds: Codable, Hashable, Sendable {
-    var oilTemperature: Double = 125
-    var coolantTemperature: Double = 108
-    var warmOilTemperature: Double = Theme.warmOilTemperature
-
-    static let oilRange: ClosedRange<Double> = 100...145
-    static let coolantRange: ClosedRange<Double> = 95...120
-    static let warmUpRange: ClosedRange<Double> = 50...90
+/// Schwellen aus Phase 4, werden nur noch einmalig ins erste Profil übernommen.
+private struct LegacyThresholds: Decodable {
+    let oilTemperature: Double?
+    let coolantTemperature: Double?
+    let warmOilTemperature: Double?
 }
 
-/// Feste Grenzwerte, die Warnlogik und Instrumente gemeinsam nutzen.
+/// Abstände, die zu den Profil-Schwellen gehören.
 enum WarningLimits {
-    static let boostCaution = 1.7
-    static let boostCritical = 1.9
-    static let rpmCaution = 6_800.0
-    static let rpmCritical = 7_200.0
-    static let intakeCaution = 60.0
-    static let intakeCritical = 75.0
-    static let voltageLowCaution = 12.0
-    static let voltageLowCritical = 11.5
-    static let voltageHighCaution = 15.2
-    static let voltageHighCritical = 15.6
-    static let oilCriticalOffset = 10.0
-    static let coolantCriticalOffset = 7.0
+    static let boostCriticalOffset = 0.2
+    static let rpmCriticalOffset = 400.0
     static let oilPressureMargin = 0.3
+    static let voltageLowCriticalOffset = 0.5
+    static let voltageHighCriticalOffset = 0.4
     static let engineRunningRPM = 500.0
-
-    /// Mindestöldruck in bar, steigt mit der Drehzahl.
-    static func minimumOilPressure(rpm: Double) -> Double {
-        0.4 + rpm / 1_000 * 0.4
-    }
+    /// Ab dieser Drehzahl gilt die Spannungsschwelle für "Motor läuft" statt "Leerlauf".
+    static let idleEndRPM = 1_100.0
 }
 
 // MARK: - Verlauf
@@ -196,8 +181,9 @@ struct WarningRule: Sendable {
 
     let message: String
     let direction: Direction
-    let caution: Double
-    let critical: Double
+    /// `nil` = diese Stufe ist im Profil ausgeschaltet.
+    let caution: Double?
+    let critical: Double?
     let hysteresis: Double
     /// `nil`, wenn das Fahrzeug den Wert nicht liefert. Dann gibt es keine Warnung.
     let value: @Sendable (CarTelemetryData) -> Double?
@@ -213,7 +199,8 @@ struct WarningRule: Sendable {
         return .normal
     }
 
-    private func exceeds(_ limit: Double, measured: Double, isActive: Bool) -> Bool {
+    private func exceeds(_ limit: Double?, measured: Double, isActive: Bool) -> Bool {
+        guard let limit else { return false }
         let margin = isActive ? hysteresis : 0
         switch direction {
         case .above: return measured >= limit - margin
@@ -224,79 +211,102 @@ struct WarningRule: Sendable {
 
 struct WarningEvaluator: Sendable {
     /// Bei gleicher Warnstufe gewinnt die weiter oben stehende Regel.
-    private static func makeRules(_ thresholds: WarningThresholds) -> [WarningRule] {
-        [
-            // Bewertet wird der Abstand zum Mindestdruck, der mit der Drehzahl steigt.
+    private static func makeRules(_ limits: VehicleLimits) -> [WarningRule] {
+        let oilPressureLow = limits.oilPressureWarningEnabled ? limits.oilPressureWarningLowBar : nil
+        let voltageLow = limits.voltageLowRunningV
+        let voltageIdle = limits.voltageLowIdleV
+
+        return [
             WarningRule(
                 message: "Öldruck zu niedrig",
                 direction: .below,
-                caution: WarningLimits.oilPressureMargin,
-                critical: 0,
+                caution: oilPressureLow.map { $0 + WarningLimits.oilPressureMargin },
+                critical: oilPressureLow,
                 hysteresis: 0.15,
                 value: { data in
                     // Bei stehendem Motor ist fehlender Öldruck normal.
-                    guard let pressure = data.oilPressure, let rpm = data.engineRPM,
-                          rpm >= WarningLimits.engineRunningRPM else { return nil }
-                    return pressure - WarningLimits.minimumOilPressure(rpm: rpm)
+                    guard let rpm = data.engineRPM, rpm >= WarningLimits.engineRunningRPM else { return nil }
+                    return data.oilPressure
                 }
             ),
             WarningRule(
                 message: "Wassertemperatur zu hoch",
                 direction: .above,
-                caution: thresholds.coolantTemperature,
-                critical: thresholds.coolantTemperature + WarningLimits.coolantCriticalOffset,
+                caution: limits.coolantTempCautionC,
+                critical: limits.coolantTempCriticalC,
                 hysteresis: 3,
                 value: { $0.coolantTemperature }
             ),
             WarningRule(
                 message: "Öltemperatur zu hoch",
                 direction: .above,
-                caution: thresholds.oilTemperature,
-                critical: thresholds.oilTemperature + WarningLimits.oilCriticalOffset,
+                caution: limits.oilTempCautionC,
+                critical: limits.oilTempCriticalC,
                 hysteresis: 3,
                 value: { $0.oilTemperature }
             ),
             WarningRule(
+                message: "Getriebetemperatur zu hoch",
+                direction: .above,
+                caution: limits.transmissionTempCautionC,
+                critical: limits.transmissionTempCriticalC,
+                hysteresis: 3,
+                value: { $0.transmissionTemperature }
+            ),
+            WarningRule(
                 message: "Ladedruck zu hoch",
                 direction: .above,
-                caution: WarningLimits.boostCaution,
-                critical: WarningLimits.boostCritical,
+                caution: limits.boostWarningBar,
+                critical: limits.boostWarningBar.map { $0 + WarningLimits.boostCriticalOffset },
                 hysteresis: 0.1,
                 value: { $0.boostPressure }
             ),
             WarningRule(
                 message: "Drehzahl zu hoch",
                 direction: .above,
-                caution: WarningLimits.rpmCaution,
-                critical: WarningLimits.rpmCritical,
+                caution: limits.rpmWarningRpm,
+                critical: limits.rpmWarningRpm.map { $0 + WarningLimits.rpmCriticalOffset },
                 hysteresis: 200,
                 value: { $0.engineRPM }
             ),
             WarningRule(
                 message: "Ansaugluft zu heiß",
                 direction: .above,
-                caution: WarningLimits.intakeCaution,
-                critical: WarningLimits.intakeCritical,
+                caution: limits.intakeTempCautionC,
+                critical: limits.intakeTempCriticalC,
                 hysteresis: 3,
                 value: { $0.intakeAirTemperature }
             ),
             WarningRule(
                 message: "Batteriespannung zu niedrig",
                 direction: .below,
-                caution: WarningLimits.voltageLowCaution,
-                critical: WarningLimits.voltageLowCritical,
+                caution: voltageLow,
+                critical: voltageLow.map { $0 - WarningLimits.voltageLowCriticalOffset },
                 hysteresis: 0.3,
                 value: { data in
-                    // Bei stehendem Motor und beim Anlassen ist weniger Spannung normal.
-                    if let rpm = data.engineRPM, rpm < WarningLimits.engineRunningRPM { return nil }
+                    // Ohne Drehzahl gilt die Schwelle für den laufenden Motor.
+                    if let rpm = data.engineRPM, rpm < WarningLimits.idleEndRPM { return nil }
+                    return data.batteryVoltage
+                }
+            ),
+            WarningRule(
+                message: "Batteriespannung zu niedrig",
+                direction: .below,
+                caution: voltageIdle,
+                critical: voltageIdle.map { $0 - WarningLimits.voltageLowCriticalOffset },
+                hysteresis: 0.3,
+                value: { data in
+                    // Nur im Leerlauf. Bei stehendem Motor ist weniger Spannung normal.
+                    guard let rpm = data.engineRPM, rpm >= WarningLimits.engineRunningRPM,
+                          rpm < WarningLimits.idleEndRPM else { return nil }
                     return data.batteryVoltage
                 }
             ),
             WarningRule(
                 message: "Batteriespannung zu hoch",
                 direction: .above,
-                caution: WarningLimits.voltageHighCaution,
-                critical: WarningLimits.voltageHighCritical,
+                caution: limits.voltageHighV,
+                critical: limits.voltageHighV.map { $0 + WarningLimits.voltageHighCriticalOffset },
                 hysteresis: 0.2,
                 value: { $0.batteryVoltage }
             )
@@ -306,8 +316,8 @@ struct WarningEvaluator: Sendable {
     private let rules: [WarningRule]
     private var levels: [TelemetryWarningLevel]
 
-    init(thresholds: WarningThresholds = WarningThresholds()) {
-        let rules = Self.makeRules(thresholds)
+    init(limits: VehicleLimits = VehicleLimits()) {
+        let rules = Self.makeRules(limits)
         self.rules = rules
         levels = Array(repeating: .normal, count: rules.count)
     }
@@ -353,36 +363,57 @@ final class TelemetryManager {
         }
     }
 
-    /// Design und Layout. Jede Änderung wird sofort gespeichert.
-    var config: DashboardConfig = TelemetryManager.loadDashboardConfig() {
-        didSet {
-            guard config != oldValue else { return }
-            saveDashboardConfig()
-            // Nur Änderungen, die in der Live Activity sichtbar sind, lösen ein Update aus.
-            if config.accentTheme != oldValue.accentTheme
-                || config.fontStyle != oldValue.fontStyle
-                || config.carPlayLayout != oldValue.carPlayLayout
-                || config.carPlayMetrics != oldValue.carPlayMetrics {
-                updateLiveActivity(force: true)
+    /// Fahrzeug-Profile. Alle Skalen, Schwellen und Sonder-PIDs stehen dort.
+    let profileStore: VehicleProfileStore
+
+    /// Kurze Meldung nach einem automatischen Profilwechsel.
+    private(set) var profileNotice: String?
+
+    var profile: VehicleProfile { profileStore.activeProfile }
+
+    /// App-weites Design und Layout.
+    private var globalConfig: DashboardConfig
+
+    /// Design und Layout, wie sie gerade gelten. Bei Fahrzeugen mit eigenem Layout
+    /// ersetzt dieses die Werte-Auswahl und wird dort gespeichert.
+    var config: DashboardConfig {
+        get {
+            var result = globalConfig
+            let active = profile
+            if active.usesOwnLayout, let layout = active.layout {
+                result.metricLayout = layout
             }
+            return result
+        }
+        set {
+            let oldValue = config
+            guard newValue != oldValue else { return }
+            var active = profile
+            if active.usesOwnLayout {
+                var updatedGlobal = newValue
+                updatedGlobal.metricLayout = globalConfig.metricLayout
+                globalConfig = updatedGlobal
+                if newValue.metricLayout != oldValue.metricLayout || active.layout == nil {
+                    active.layout = newValue.metricLayout
+                    profileStore.update(active)
+                }
+            } else {
+                globalConfig = newValue
+            }
+            saveDashboardConfig()
+            configurationDidChange(from: oldValue)
         }
     }
 
-    /// Warn- und Warmfahrschwellen. Änderungen wirken sofort.
-    var thresholds: WarningThresholds = TelemetryManager.loadThresholds() {
-        didSet {
-            guard thresholds != oldValue else { return }
-            saveThresholds()
-            applyThresholds()
-        }
-    }
-
-    /// Umgebungsdruck, falls das Fahrzeug keinen meldet. Wirkt sofort.
-    var ambientFallback: AmbientPressureFallback = TelemetryManager.loadAmbientFallback() {
-        didSet {
-            guard ambientFallback != oldValue else { return }
-            UserDefaults.standard.set(ambientFallback.rawValue, forKey: SettingsKey.ambientPressureFallback)
-            obd2Source.setAmbientFallback(ambientFallback.bar)
+    private func configurationDidChange(from oldValue: DashboardConfig) {
+        let current = config
+        updatePolling()
+        // Nur Änderungen, die in der Live Activity sichtbar sind, lösen ein Update aus.
+        if current.accentTheme != oldValue.accentTheme
+            || current.fontStyle != oldValue.fontStyle
+            || current.carPlayLayout != oldValue.carPlayLayout
+            || current.carPlayMetrics != oldValue.carPlayMetrics {
+            updateLiveActivity(force: true)
         }
     }
 
@@ -395,6 +426,8 @@ final class TelemetryManager {
             obd2Source.stopScan()
             // Simulierte und echte Werte dürfen sich nicht vermischen.
             clearMeasurements()
+            adapterState.clearDetection()
+            adapterState.vin = nil
             errorMessage = nil
             if dataSourceMode == .obd2, RememberedAdapter.load() != nil {
                 connectAdapter()
@@ -410,6 +443,7 @@ final class TelemetryManager {
     @ObservationIgnored private var warningEvaluator = WarningEvaluator()
     @ObservationIgnored private var settingsSyncTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     // Live Activity
     @ObservationIgnored private var activity: Activity<CarTelemetryAttributes>?
@@ -422,10 +456,19 @@ final class TelemetryManager {
     private static let activityStaleInterval: TimeInterval = 15
 
     init() {
-        obd2Source = OBD2BLEDataSource(ambientFallback: TelemetryManager.loadAmbientFallback().bar)
-        warningEvaluator = WarningEvaluator(thresholds: thresholds)
+        let storedConfig = TelemetryManager.loadDashboardConfig()
+        globalConfig = storedConfig
+        profileStore = VehicleProfileStore {
+            TelemetryManager.migratedProfile(config: storedConfig)
+        }
+        obd2Source = OBD2BLEDataSource()
+        warningEvaluator = WarningEvaluator(limits: profile.limits)
         // Hält eine aus Phase 3 übernommene Konfiguration sofort fest.
         saveDashboardConfig()
+        profileStore.onActiveProfileChange = { [weak self] switched in
+            self?.activeProfileDidChange(switched: switched)
+        }
+        updatePolling()
         adoptExistingActivities()
         // Eine übernommene Live Activity erhält sofort die gespeicherten Einstellungen.
         updateLiveActivity(force: true)
@@ -490,28 +533,123 @@ final class TelemetryManager {
     }
 
     private func saveDashboardConfig() {
-        guard let data = try? JSONEncoder().encode(config) else { return }
+        guard let data = try? JSONEncoder().encode(globalConfig) else { return }
         UserDefaults.standard.set(data, forKey: SettingsKey.dashboardConfig)
     }
 
     /// Setzt Design und Layout zurück. Einheiten und Warnschwellen bleiben erhalten.
     func resetDashboardConfig() {
-        config = DashboardConfig()
-    }
-
-    private nonisolated static func loadThresholds() -> WarningThresholds {
-        guard
-            let data = UserDefaults.standard.data(forKey: SettingsKey.warningThresholds),
-            let thresholds = try? JSONDecoder().decode(WarningThresholds.self, from: data)
-        else {
-            return WarningThresholds()
+        let oldValue = config
+        globalConfig = DashboardConfig()
+        saveDashboardConfig()
+        var active = profile
+        if active.usesOwnLayout {
+            active.layout = globalConfig.metricLayout
+            profileStore.update(active)
         }
-        return thresholds
+        configurationDidChange(from: oldValue)
     }
 
-    private func saveThresholds() {
-        guard let data = try? JSONEncoder().encode(thresholds) else { return }
-        UserDefaults.standard.set(data, forKey: SettingsKey.warningThresholds)
+    // MARK: Fahrzeug-Profile
+
+    /// Das erste "Standard"-Profil mit den bisherigen Einstellungen.
+    private static func migratedProfile(config: DashboardConfig) -> VehicleProfile {
+        var profile = VehicleProfile(name: "Standard")
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: SettingsKey.warningThresholds),
+           let legacy = try? JSONDecoder().decode(LegacyThresholds.self, from: data) {
+            if let oil = legacy.oilTemperature {
+                profile.limits.oilTempCautionC = oil
+                profile.limits.oilTempCriticalC = oil + 10
+            }
+            if let coolant = legacy.coolantTemperature {
+                profile.limits.coolantTempCautionC = coolant
+                profile.limits.coolantTempCriticalC = coolant + 7
+            }
+            profile.limits.warmUpOilTempC = legacy.warmOilTemperature ?? Theme.warmOilTemperature
+        }
+        profile.ambientPressureFallbackBar = loadAmbientFallback().bar
+        profile.scales.shiftLightRedlineRpm = config.shiftPointRPM
+        profile.scales.shiftLightStartRpm = config.shiftPointRPM * 0.5
+        return profile.sanitized()
+    }
+
+    func activateProfile(_ id: UUID) {
+        profileStore.activate(id)
+    }
+
+    /// Übernimmt Änderungen am aktiven Profil. `switched` beim Wechsel des Fahrzeugs.
+    private func activeProfileDidChange(switched: Bool) {
+        let active = profile
+        if switched, active.resetPeaksOnSwitch {
+            peaks.reset()
+            history.clear()
+            smoother = TelemetrySmoother()
+            current = nil
+            adapterState.clearDetection()
+            obd2Source.resetDetection()
+        }
+        updatePolling()
+        warningEvaluator = WarningEvaluator(limits: active.limits)
+        warning = .none
+        if isRunning, connection.isConnected, let current {
+            warning = warningEvaluator.evaluate(current)
+        }
+        scheduleActivityRefresh()
+    }
+
+    /// Teilt der Datenquelle mit, welche Werte gerade gebraucht werden.
+    private func updatePolling() {
+        let active = profile
+        let shown = config
+        var needed = Set(shown.visibleMetrics)
+        if isLiveActivityActive {
+            needed.formUnion(shown.carPlayMetrics)
+        }
+        if shown.showShiftLight {
+            needed.insert(shown.shiftLightSource == .engineRPM ? .rpm : .boost)
+        }
+        if shown.showWarmUpBadge, active.limits.warmUpOilTempC != nil {
+            needed.insert(.oilTemp)
+        }
+        // Spannungs- und Öldruckwarnung hängen davon ab, ob der Motor läuft.
+        if needed.contains(.voltage) || needed.contains(.oilPressure) {
+            needed.insert(.rpm)
+        }
+        obd2Source.setConfiguration(OBD2Configuration(
+            customPIDs: active.customPIDs,
+            preferCustomBoostPID: active.preferCustomBoostPID,
+            ambientFallbackBar: active.ambientPressureFallbackBar,
+            neededMetrics: needed
+        ))
+    }
+
+    private func vehicleIdentified(_ vin: String) {
+        guard let match = profileStore.profile(matchingVIN: vin), match.id != profileStore.activeID else {
+            return
+        }
+        profileStore.activate(match.id)
+        showNotice("Fahrzeug erkannt: \(match.name)")
+    }
+
+    private func showNotice(_ text: String) {
+        profileNotice = text
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled else { return }
+            self?.profileNotice = nil
+        }
+    }
+
+    /// Gebündelt, damit ein Schieberegler nicht dutzende Updates auslöst.
+    private func scheduleActivityRefresh() {
+        settingsSyncTask?.cancel()
+        settingsSyncTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.updateLiveActivity(force: true)
+        }
     }
 
     private nonisolated static func loadDataSourceMode() -> DataSourceMode {
@@ -522,21 +660,6 @@ final class TelemetryManager {
     private nonisolated static func loadAmbientFallback() -> AmbientPressureFallback {
         UserDefaults.standard.string(forKey: SettingsKey.ambientPressureFallback)
             .flatMap(AmbientPressureFallback.init(rawValue:)) ?? .seaLevel
-    }
-
-    /// Bewertet den aktuellen Messwert mit den neuen Schwellen.
-    private func applyThresholds() {
-        warningEvaluator = WarningEvaluator(thresholds: thresholds)
-        if isRunning, connection.isConnected, let current {
-            warning = warningEvaluator.evaluate(current)
-        }
-        // Gebündelt, damit ein Schieberegler nicht dutzende Updates auslöst.
-        settingsSyncTask?.cancel()
-        settingsSyncTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            self?.updateLiveActivity(force: true)
-        }
     }
 
     // MARK: Datenquelle
@@ -623,7 +746,7 @@ final class TelemetryManager {
     func start(source: any TelemetryDataSource) {
         streamTask?.cancel()
         smoother = TelemetrySmoother()
-        warningEvaluator = WarningEvaluator(thresholds: thresholds)
+        warningEvaluator = WarningEvaluator(limits: profile.limits)
         history.clear()
         warning = .none
         errorMessage = nil
@@ -667,8 +790,10 @@ final class TelemetryManager {
         case .connected:
             // Nach einer Unterbrechung zählen die alten Mittelwerte nicht mehr.
             smoother = TelemetrySmoother()
-            warningEvaluator = WarningEvaluator(thresholds: thresholds)
+            warningEvaluator = WarningEvaluator(limits: profile.limits)
             connection.isConnected = true
+        case .vehicleIdentified(let vin):
+            vehicleIdentified(vin)
         case .sample(let raw):
             process(raw)
         case .disconnected(let reason):
@@ -772,7 +897,9 @@ final class TelemetryManager {
             warning: warning,
             settings: displaySettings,
             config: config,
-            warmOilTemperature: thresholds.warmOilTemperature
+            // Ohne Schwelle gilt der Motor nie als kalt.
+            warmOilTemperature: profile.limits.warmUpOilTempC ?? -100,
+            profileName: profile.shortName
         )
         return ActivityContent(
             state: state,
@@ -799,6 +926,7 @@ final class TelemetryManager {
     private func attach(_ newActivity: Activity<CarTelemetryAttributes>) {
         activity = newActivity
         isLiveActivityActive = true
+        updatePolling()
 
         // Erkennt, wenn iOS oder der Nutzer die Live Activity beendet.
         activityStateTask = Task { [weak self] in
@@ -819,5 +947,6 @@ final class TelemetryManager {
         lastActivityUpdate = nil
         activity = nil
         isLiveActivityActive = false
+        updatePolling()
     }
 }

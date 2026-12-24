@@ -53,7 +53,7 @@ struct ChartsView: View {
 
     private func chart(for metric: TelemetryMetric, samples: [TelemetryHistorySample]) -> some View {
         let settings = manager.displaySettings
-        let scale = settings.scale(for: metric)
+        let scale = manager.profile.scale(for: metric, settings: settings)
         // Zeitachse relativ zum neuesten Messpunkt: -60 s bis 0 s.
         let newest = samples.last?.timestamp ?? Date()
         let points = samples.compactMap { sample in
@@ -83,17 +83,19 @@ struct ChartsView: View {
         )
     }
 
-    /// Feste Warnschwelle in der Basiseinheit. Beim Öldruck hängt sie an der
-    /// Drehzahl, deshalb gibt es dort keine Linie.
+    /// Warnschwelle des aktiven Profils in der Basiseinheit, `nil` = keine Linie.
     private func warningValue(for metric: TelemetryMetric) -> Double? {
+        let limits = manager.profile.limits
         switch metric {
-        case .boost: return WarningLimits.boostCaution
-        case .oilPressure: return nil
-        case .oilTemp: return manager.thresholds.oilTemperature
-        case .coolantTemp: return manager.thresholds.coolantTemperature
-        case .rpm: return WarningLimits.rpmCaution
-        case .intakeTemp: return WarningLimits.intakeCaution
-        case .voltage: return WarningLimits.voltageLowCaution
+        case .boost: return limits.boostWarningBar
+        case .oilPressure: return limits.oilPressureWarningEnabled ? limits.oilPressureWarningLowBar : nil
+        case .oilTemp: return limits.oilTempCautionC
+        case .coolantTemp: return limits.coolantTempCautionC
+        case .transmissionTemp: return limits.transmissionTempCautionC
+        case .rpm: return limits.rpmWarningRpm
+        case .intakeTemp: return limits.intakeTempCautionC
+        case .voltage: return limits.voltageLowRunningV
+        case .speed, .engineLoad, .railPressure: return nil
         }
     }
 
