@@ -624,6 +624,7 @@ final class TelemetryManager {
             clearMeasurements()
             adapterState.clearDetection()
             adapterState.vin = nil
+            adapterState.reportsDiesel = false
             detectedVIN = nil
             errorNotice = nil
             if dataSourceMode == .obd2, RememberedAdapter.load() != nil {
@@ -962,9 +963,21 @@ final class TelemetryManager {
     // MARK: Extra-Suche
 
     /// Die Suche läuft nur auf Knopfdruck und nur mit verbundenem Auto.
-    func beginExtraScan() async -> Bool {
+    func beginExtraScan(thorough: Bool) async -> Bool {
         guard dataSourceMode == .obd2, isRunning else { return false }
-        return await obd2Source.beginExtraScan()
+        return await obd2Source.beginExtraScan(thorough: thorough)
+    }
+
+    /// Vorschlag, solange im Profil keine Motorart gewählt ist. Benziner wird nie geraten.
+    var suggestedScanEngine: ScanEngineFilter {
+        let isConnectedDiesel = dataSourceMode == .obd2 && adapterState.reportsDiesel
+        return isConnectedDiesel || profile.fuelType == .diesel ? .diesel : .all
+    }
+
+    func setScanEngine(_ filter: ScanEngineFilter) {
+        var updated = profile
+        updated.scanEngineFilter = filter
+        profileStore.update(updated)
     }
 
     func probeExtra(

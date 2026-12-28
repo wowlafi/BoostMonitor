@@ -42,6 +42,7 @@ final class ExtraSensorScanner {
         brand: VehicleBrandGroup,
         slugs: [String],
         model: String?,
+        engine: ScanEngineFilter,
         checksAll: Bool
     ) {
         guard !isRunning else { return }
@@ -53,13 +54,15 @@ final class ExtraSensorScanner {
         skipped = 0
         total = 0
         task = Task { [weak self] in
-            await self?.run(manager: manager, brand: brand, slugs: slugs, model: model, checksAll: checksAll)
+            await self?.run(
+                manager: manager, brand: brand, slugs: slugs, model: model, engine: engine, checksAll: checksAll
+            )
             self?.isRunning = false
         }
     }
 
     /// Wirkt sofort in der Anzeige. Die laufende Abfrage endet nach höchstens rund
-    /// einer Sekunde, danach werden Header und Live-Polling wiederhergestellt.
+    /// einer Sekunde (bei „Alle prüfen“ vier), danach werden Header und Live-Polling wiederhergestellt.
     func cancel() {
         guard isRunning else { return }
         task?.cancel()
@@ -77,17 +80,26 @@ final class ExtraSensorScanner {
         selection.insert(hit.id)
     }
 
+    /// Angehakt wird von selbst nur der erste verlässliche Treffer je Messwert. Community-Codes
+    /// und Werte mit Prüfhinweis hakt der Fahrer selbst an.
     private func add(_ hit: ExtraSensorHit) {
-        let isFirstOfMetric = !hits.contains { $0.template.targetMetric == hit.template.targetMetric }
+        let isDecided = hits.contains {
+            $0.template.targetMetric == hit.template.targetMetric
+                && ($0.template.isTrusted || selection.contains($0.id))
+        }
         hits.append(hit)
-        if isFirstOfMetric {
+        if hit.template.isTrusted, !isDecided {
             selection.insert(hit.id)
         }
     }
 
-    /// Der Schnellscan überspringt Vorlagen, deren Messwert schon einen Treffer hat.
+    /// Der Schnellscan überspringt Vorlagen, deren Messwert schon einen Treffer hat. Ein
+    /// Community-Treffer verdrängt dabei keine verlässliche Vorlage.
     private func isRedundant(_ template: ExtraPIDTemplate, checksAll: Bool) -> Bool {
-        !checksAll && hits.contains { $0.template.targetMetric == template.targetMetric }
+        !checksAll && hits.contains {
+            $0.template.targetMetric == template.targetMetric
+                && ($0.template.isTrusted || !template.isTrusted)
+        }
     }
 
     private func run(
@@ -95,13 +107,14 @@ final class ExtraSensorScanner {
         brand: VehicleBrandGroup,
         slugs: [String],
         model: String?,
+        engine: ScanEngineFilter,
         checksAll: Bool
     ) async {
         if manager.dataSourceMode == .simulation {
-            await runSimulation(brand: brand, checksAll: checksAll)
+            await runSimulation(brand: brand, engine: engine, checksAll: checksAll)
             return
         }
-        guard await manager.beginExtraScan() else {
+        guard await manager.beginExtraScan(thorough: checksAll) else {
             if !Task.isCancelled { outcome = .notReady }
             return
         }
@@ -114,6 +127,7 @@ final class ExtraSensorScanner {
         let reportsOilTemp = manager.supportedMetrics?.contains(.oilTemp) == true
         let reported = await manager.reportedStandardPIDs()
         let candidates = PIDTemplateCatalog.candidates(for: brand, slugs: slugs, model: model).filter { template in
+            guard engine.allows(template.targetMetric) else { return false }
             if template.canHeader != nil { return allowsHeaders }
             // Laut Bitmaske nicht vorhanden: nur im vollen Lauf trotzdem probieren.
             if !checksAll, let pid = template.requiredSupportedPID, !reported.contains(pid) { return false }
@@ -162,8 +176,10 @@ final class ExtraSensorScanner {
     }
 
     /// Beispieltreffer mit reinen Standard-Abfragen.
-    private func runSimulation(brand: VehicleBrandGroup, checksAll: Bool) async {
-        let templates = PIDTemplateCatalog.groupedByHeader(PIDTemplateCatalog.templates(for: brand))
+    private func runSimulation(brand: VehicleBrandGroup, engine: ScanEngineFilter, checksAll: Bool) async {
+        let templates = PIDTemplateCatalog.groupedByHeader(
+            PIDTemplateCatalog.templates(for: brand).filter { engine.allows($0.targetMetric) }
+        )
         let demo = ["std-oil-temp": 74.0, "std-boost": 0.02, "std-egt1-s1": 412]
         total = templates.count
         for template in templates {

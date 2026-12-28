@@ -193,8 +193,13 @@ enum OBD2HexParser {
         }
 
         let prefix = [mode + 0x40] + requestBytes.dropFirst()
-        let isStrict = FlaggedPIDLayout.layout(for: compact(request)) != nil
-        let assembled = isStrict ? completeMessages(in: lines) : messages(in: lines)
+        let isFlagged = FlaggedPIDLayout.layout(for: compact(request)) != nil
+        // Bei Herstellerabfragen verschiebt eine verlorene Zeile alle folgenden Bytes.
+        let isManufacturer = mode == 0x21 || mode == 0x22
+        let isStrict = isFlagged || isManufacturer
+        let assembled = isStrict
+            ? completeMessages(in: lines, isManufacturer: isManufacturer)
+            : messages(in: lines)
         let payloads = assembled.compactMap { payload(in: $0, prefix: prefix) }
         // Verwertbare Daten gewinnen, auch wenn ein zweites Steuergerät `NO DATA` meldet.
         if !payloads.isEmpty { return .data(payloads) }
@@ -216,17 +221,24 @@ enum OBD2HexParser {
     /// Wie `messages(in:)`, aber mehrzeilige Antworten zählen nur mit angekündigter Länge,
     /// lückenloser Zeilenfolge und allen Bytes. Sobald etwas durcheinander ist, zum Beispiel
     /// bei zwei gleichzeitig antwortenden Steuergeräten, wird die mehrzeilige Antwort verworfen.
-    private static func completeMessages(in lines: [String]) -> [String] {
+    /// `isManufacturer`: Die Länge darf fehlen, und mit erweiterter CAN-Adresse (BMW) trägt
+    /// jede Zeile ein Byte weniger.
+    private static func completeMessages(in lines: [String], isManufacturer: Bool) -> [String] {
         var single: [String] = []
         var multiline = ""
         var length: Int?
         var lineCount = 0
         var nextIndex = 0
+        /// Hex-Zeichen der ersten Zeile, jede volle Folgezeile hat ein Byte mehr.
+        var firstWidth = 12
 
         for line in lines {
             if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) == 1 {
-                // Vor jeder Folgezeile sind genau 6 + 7 · n Bytes da, sonst ging etwas verloren.
-                let isGapless = lineCount == 0 || multiline.count == 12 + 14 * (lineCount - 1)
+                // Vor jeder Folgezeile sind genau 6 + 7 · n Bytes da (mit erweiterter Adresse
+                // 5 + 6 · n), sonst ging etwas verloren.
+                if lineCount == 1, isManufacturer, multiline.count == 10 { firstWidth = 10 }
+                let isGapless = lineCount == 0
+                    || multiline.count == firstWidth + (firstWidth + 2) * (lineCount - 1)
                 guard line.first?.hexDigitValue == nextIndex, isGapless else { return single }
                 multiline += line[line.index(after: colon)...]
                 lineCount += 1
@@ -238,7 +250,10 @@ enum OBD2HexParser {
                 single.append(line)
             }
         }
-        guard let length, multiline.count >= length * 2 else { return single }
+        guard let length else {
+            return isManufacturer && !multiline.isEmpty ? single + [multiline] : single
+        }
+        guard multiline.count >= length * 2 else { return single }
         return single + [String(multiline.prefix(length * 2))]
     }
 
@@ -433,6 +448,20 @@ extension OBD2HexParser {
             readiness: readiness(in: payloads),
             isCompressionIgnition: payloads.first { $0.count >= 4 }.map { $0[1] & 0x08 != 0 } ?? false
         )
+    }
+
+    /// Ob ein Steuergerät in PID 0101 Selbstzündung (Diesel) meldet.
+    static func reportsDiesel(in payloads: [[UInt8]]) -> Bool {
+        payloads.contains { $0.count >= 4 && $0[1] & 0x08 != 0 }
+    }
+
+    /// Ob sich eine zweite Anfrage lohnt: Bus belegt oder "Antwort folgt" (`7F xx 78`).
+    static func isTemporaryFailure(_ raw: String, to request: String) -> Bool {
+        let lines = cleanedLines(raw, command: request)
+        if case .data = response(raw, to: request) { return false }
+        return lines.contains { line in
+            line.contains("BUSBUSY") || (line.hasPrefix("7F") && line.count == 6 && line.hasSuffix("78"))
+        }
     }
 
     /// Readiness nach SAE J1979 aus den Bytes B, C und D. Ein Monitor gilt als bereit,

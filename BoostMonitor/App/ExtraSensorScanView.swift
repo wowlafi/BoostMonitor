@@ -23,6 +23,15 @@ struct ExtraSensorScanView: View {
         chosenBrand ?? detectedBrand?.group ?? .unknown
     }
 
+    /// Im Profil gewählte Motorart, sonst der Vorschlag.
+    private var engine: ScanEngineFilter {
+        manager.profile.scanEngineFilter ?? manager.suggestedScanEngine
+    }
+
+    private var isEngineSuggested: Bool {
+        manager.profile.scanEngineFilter == nil && engine != .all
+    }
+
     private var slugs: [String] {
         VINBrandDetector.templateSlugs(group: brand, detected: detectedBrand)
     }
@@ -74,11 +83,7 @@ struct ExtraSensorScanView: View {
                 selection: Binding(get: { brand }, set: { chosenBrand = $0 })
             ) {
                 ForEach(VehicleBrandGroup.allCases) { group in
-                    if group == detectedBrand?.group, let name = detectedBrand?.name {
-                        Text(name).tag(group)
-                    } else {
-                        Text(group.title).tag(group)
-                    }
+                    Text(title(of: group)).tag(group)
                 }
             }
             .pickerStyle(.menu)
@@ -102,6 +107,24 @@ struct ExtraSensorScanView: View {
                 .disabled(scanner.isRunning)
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text(tr(.extrasEngine))
+                Picker(
+                    tr(.extrasEngine),
+                    selection: Binding(get: { engine }, set: { manager.setScanEngine($0) })
+                ) {
+                    ForEach(ScanEngineFilter.allCases) { filter in
+                        Text(filter.title).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(tr(isEngineSuggested ? .extrasEngineSuggested : .extrasEngineHint))
+                    .dashFont(12)
+                    .foregroundStyle(Theme.Colors.textSecondary)
+            }
+            .disabled(scanner.isRunning)
+
             Toggle(isOn: $checksAll) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr(.extrasCheckAll))
@@ -124,6 +147,7 @@ struct ExtraSensorScanView: View {
                         brand: brand,
                         slugs: slugs,
                         model: chosenModel,
+                        engine: engine,
                         checksAll: checksAll
                     )
                 } label: {
@@ -134,6 +158,12 @@ struct ExtraSensorScanView: View {
             status
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    /// Bei einer erkannten Marke ohne eigenen Menüpunkt (z. B. Ford) steht deren Name da.
+    private func title(of group: VehicleBrandGroup) -> String {
+        guard group == .unknown, let detectedBrand, detectedBrand.group == .unknown else { return group.title }
+        return detectedBrand.name
     }
 
     private var status: some View {
@@ -176,6 +206,9 @@ struct ExtraSensorScanView: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
+                if scanner.hits.contains(where: { !$0.template.isTrusted }) {
+                    Text(tr(.extrasSelectHint))
+                }
                 Text(tr(.extrasSavedTo(manager.profile.name)))
                 if manager.dataSourceMode == .simulation {
                     Text(tr(.extrasSimulation))
@@ -199,6 +232,10 @@ struct ExtraSensorScanView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr(hit.template.titleKey))
                         .foregroundStyle(Theme.Colors.textPrimary)
+                    Text(hit.template.addressText)
+                        .dashFont(11)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.Colors.textInactive)
                     ForEach(notes(for: hit.template), id: \.self) { note in
                         Text(note)
                             .dashFont(12)

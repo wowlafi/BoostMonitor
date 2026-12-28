@@ -27,7 +27,7 @@ enum FormulaError: Error, Equatable, Sendable {
     }
 }
 
-/// Deterministischer Recursive-Descent-Auswerter für `A B C D E`, Dezimalzahlen,
+/// Deterministischer Recursive-Descent-Auswerter für die Datenbytes `A` bis `Z`, Dezimalzahlen,
 /// `+ - * /` und Klammern. Er wirft keine Ausnahmen und kann nicht abstürzen.
 ///
 /// ausdruck = term { ("+" | "-") term }
@@ -36,7 +36,8 @@ enum FormulaError: Error, Equatable, Sendable {
 struct FormulaEvaluator {
     private static let maximumLength = 200
     private static let maximumDepth = 32
-    private static let variableNames: [Character] = ["A", "B", "C", "D", "E"]
+    /// `A` = erstes Datenbyte, `Z` = 26. Fehlt ein Byte in der Antwort, gibt es `missingByte`.
+    private static let variableNames = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
     private let characters: [Character]
     private let values: [Double]

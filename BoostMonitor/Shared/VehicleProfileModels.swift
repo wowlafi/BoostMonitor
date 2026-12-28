@@ -4,7 +4,7 @@ import Foundation
 
 /// Herstellerspezifische Leseabfrage, zum Beispiel Getriebeöltemperatur über Modus 22.
 ///
-/// Die Formel rechnet die Datenbytes `A`…`E` in die Basiseinheit um (bar, °C,
+/// Die Formel rechnet die Datenbytes `A`…`Z` in die Basiseinheit um (bar, °C,
 /// U/min, km/h, % oder Volt).
 struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     /// Nur lesende Dienste sind erlaubt. Schreib- und Stellbefehle werden nie gesendet.
@@ -125,7 +125,8 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         case .dpfRegenActive: return 0...1
         case .lambdaActual1, .lambdaActual2: return 0.4...2
         case .knockRetard: return -48...48
-        case .misfireCount: return 0...65_535
+        // Ab 65.000 liegen die 16-Bit-Ersatzwerte (0xFFFF = ungültig).
+        case .misfireCount: return 0...64_999
         }
     }
 
@@ -238,6 +239,37 @@ enum FuelType: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
         case .diesel: return "Diesel"
         case .hybrid: return "Hybrid"
         case .other: return tr(.fuelOther)
+        }
+    }
+}
+
+/// Motorart für den Extra-Scanner. Überspringt nur unpassende Vorlagen, gelöscht wird nichts.
+enum ScanEngineFilter: String, CaseIterable, Codable, Hashable, Identifiable, Sendable {
+    case all
+    case gasoline
+    case diesel
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return tr(.extrasEngineAll)
+        case .gasoline: return tr(.extrasEngineGasoline)
+        case .diesel: return tr(.extrasEngineDiesel)
+        }
+    }
+
+    private static let gasolineOnly: Set<TelemetryMetric> = [.knockRetard, .misfireCount]
+    private static let dieselOnly: Set<TelemetryMetric> = [
+        .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp,
+        .dpfRegenDistance, .dpfRegenTime, .dpfRegenActive
+    ]
+
+    func allows(_ metric: TelemetryMetric) -> Bool {
+        switch self {
+        case .all: return true
+        case .gasoline: return !Self.dieselOnly.contains(metric)
+        case .diesel: return !Self.gasolineOnly.contains(metric)
         }
     }
 }
@@ -422,6 +454,8 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
     var customShortName: String?
     var notes = ""
     var fuelType: FuelType = .gasoline
+    /// Im Extra-Scanner gewählte Motorart, `nil` = noch nicht gewählt, dann gilt der Vorschlag.
+    var scanEngineFilter: ScanEngineFilter?
     var linkedVIN: String?
     var linkedAdapterIdentifier: String?
     var resetPeaksOnSwitch = true
@@ -510,6 +544,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         case usesOwnLayout, layout, gearRatios, gearTolerancePercent
         case useCustomAccent, accentThemeOverride, customAccentHexOverride
         case customShortName = "shortName"
+        case scanEngineFilter
     }
 
     /// Fehlende Einträge erhalten den Standard. Nur der Name ist Pflicht, damit
@@ -521,6 +556,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         customShortName = try? container.decodeIfPresent(String.self, forKey: .customShortName)
         notes = (try? container.decode(String.self, forKey: .notes)) ?? ""
         fuelType = (try? container.decode(FuelType.self, forKey: .fuelType)) ?? .other
+        scanEngineFilter = try? container.decodeIfPresent(ScanEngineFilter.self, forKey: .scanEngineFilter)
         linkedVIN = try? container.decode(String.self, forKey: .linkedVIN)
         linkedAdapterIdentifier = try? container.decode(String.self, forKey: .linkedAdapterIdentifier)
         resetPeaksOnSwitch = (try? container.decode(Bool.self, forKey: .resetPeaksOnSwitch)) ?? true
