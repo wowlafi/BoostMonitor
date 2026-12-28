@@ -625,7 +625,7 @@ private struct CustomPIDEditorView: View {
             hexField(tr(.formulaField), text: $definition.formula)
             Picker(tr(.minimumBytes), selection: byteCount) {
                 Text(tr(.anyCount)).tag(0)
-                ForEach(1...16, id: \.self) { count in
+                ForEach(1...max(26, definition.expectedByteCount ?? 1), id: \.self) { count in
                     Text("\(count)").tag(count)
                 }
             }

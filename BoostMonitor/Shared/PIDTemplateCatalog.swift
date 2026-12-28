@@ -2,23 +2,57 @@ import Foundation
 
 // MARK: - Marke
 
-/// Markengruppe, nach der der Extra-Scanner seine Vorlagen auswählt.
+/// Marke, nach der der Extra-Scanner seine Vorlagen auswählt.
 enum VehicleBrandGroup: String, CaseIterable, Identifiable, Sendable {
-    case vag
+    case audi
+    case volkswagen
+    case skoda
+    case seat
     case porsche
     case mercedes
     case bmw
+    case mini
     case unknown
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .vag: return "VW / Audi / Škoda / Seat"
+        case .audi: return "Audi"
+        case .volkswagen: return "Volkswagen"
+        case .skoda: return "Škoda"
+        case .seat: return "Seat"
         case .porsche: return "Porsche"
         case .mercedes: return "Mercedes-Benz"
-        case .bmw: return "BMW / MINI"
+        case .bmw: return "BMW"
+        case .mini: return "MINI"
         case .unknown: return tr(.extrasBrandUnknown)
+        }
+    }
+
+    /// Dateinamen der eigenen OBDb-Vorlagen, ohne `.json`.
+    var templateSlugs: [String] {
+        switch self {
+        case .audi: return ["audi"]
+        case .volkswagen: return ["volkswagen"]
+        case .skoda: return ["skoda"]
+        // Cupra trägt dieselbe Herstellerkennung und hat nur nach eigenem Abgleich eine Datei.
+        case .seat: return ["seat", "cupra"]
+        case .porsche: return ["porsche"]
+        case .mercedes: return ["mercedes-benz"]
+        case .bmw: return ["bmw"]
+        case .mini: return ["mini"]
+        case .unknown: return []
+        }
+    }
+
+    /// Schwestermarke mit denselben Steuergeräten, deren markenweite Codes als Ersatz dienen.
+    /// Die VAG-Marken teilen sich stattdessen die eingebauten VAG-Vorlagen.
+    var siblingSlugs: [String] {
+        switch self {
+        case .bmw: return ["mini"]
+        case .mini: return ["bmw"]
+        case .audi, .volkswagen, .skoda, .seat, .porsche, .mercedes, .unknown: return []
         }
     }
 }
@@ -31,14 +65,15 @@ enum VINBrandDetector {
     }
 
     private static let table: [(codes: Set<String>, brand: Brand)] = [
-        (["WAU", "WUA", "TRU", "WA1"], Brand(name: "Audi", group: .vag)),
-        (["WVW", "WVG", "WV1", "WV2", "3VW", "1VW"], Brand(name: "Volkswagen", group: .vag)),
-        (["TMB"], Brand(name: "Škoda", group: .vag)),
-        (["VSS"], Brand(name: "Seat / Cupra", group: .vag)),
+        (["WAU", "WUA", "TRU", "WA1"], Brand(name: "Audi", group: .audi)),
+        (["WVW", "WVG", "WV1", "WV2", "3VW", "1VW"], Brand(name: "Volkswagen", group: .volkswagen)),
+        (["TMB"], Brand(name: "Škoda", group: .skoda)),
+        (["VSS"], Brand(name: "Seat", group: .seat)),
         (["WP0", "WP1"], Brand(name: "Porsche", group: .porsche)),
         (["WDB", "WDD", "WDC", "WDF", "W1K", "W1N", "WMX"], Brand(name: "Mercedes-Benz", group: .mercedes)),
-        (["WBA", "WBS", "WBY", "4US", "WMW", "WBX"], Brand(name: "BMW / MINI", group: .bmw)),
-        // Ohne eigene Gruppe: Der Name wählt nur die passende OBDb-Datei.
+        (["WBA", "WBS", "WBY", "4US", "WBX"], Brand(name: "BMW", group: .bmw)),
+        (["WMW"], Brand(name: "MINI", group: .mini)),
+        // Ohne eigenen Menüpunkt: Der Name wählt nur die passende OBDb-Datei.
         (["WF0"], Brand(name: "Ford", group: .unknown)),
         (["W0L", "W0V", "VXK"], Brand(name: "Opel", group: .unknown)),
         (["YV1", "YV4"], Brand(name: "Volvo", group: .unknown)),
@@ -48,21 +83,9 @@ enum VINBrandDetector {
 
     /// Dateinamen der OBDb-Vorlagen (ohne `.json`) zur gewählten Marke.
     static func templateSlugs(group: VehicleBrandGroup, detected: Brand?) -> [String] {
-        let name = detected?.group == group ? detected?.name : nil
-        switch group {
-        case .vag:
-            switch name {
-            case "Audi": return ["audi"]
-            case "Volkswagen": return ["volkswagen"]
-            case "Škoda": return ["skoda"]
-            case "Seat / Cupra": return ["seat", "cupra"]
-            default: return ["audi", "volkswagen", "skoda", "seat", "cupra"]
-            }
-        case .porsche: return ["porsche"]
-        case .mercedes: return ["mercedes-benz"]
-        case .bmw: return ["bmw", "mini"]
-        case .unknown: return name.map { [$0.lowercased()] } ?? []
-        }
+        guard group == .unknown else { return group.templateSlugs }
+        guard let detected, detected.group == .unknown else { return [] }
+        return [detected.name.lowercased()]
     }
 
     /// `nil` ohne FIN oder bei unbekanntem Herstellercode.
@@ -115,8 +138,30 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
     /// Herstellerspezifische Abfragen sollte der Fahrer kurz gegenprüfen.
     var isManufacturerSpecific: Bool { command.hasPrefix("22") }
 
+    /// Nur solche Treffer hakt der Scanner selbst an. Community-Codes und alles, was in der
+    /// Trefferliste einen Prüfhinweis trägt, wählt der Fahrer bewusst aus.
+    var isTrusted: Bool { !isCommunityUnverified && !isManufacturerSpecific && noteKey == nil }
+
+    /// Abfrage und Steuergerät für die Trefferliste, zum Beispiel "2210F9 · 7E0".
+    var addressText: String {
+        var parts = [command]
+        if let canHeader { parts.append(canHeader) }
+        if let extendedAddress { parts.append("ATCEA " + extendedAddress) }
+        return parts.joined(separator: " · ")
+    }
+
     /// Überdruck-Bereich für Vorlagen, die einen Absolutdruck liefern.
     private static let plausibleRelativeBoost: ClosedRange<Double> = -0.9...3.5
+
+    /// Gleiche Abfrage mit gleicher Umrechnung für denselben Messwert.
+    func isSameReading(as other: ExtraPIDTemplate) -> Bool {
+        targetMetric == other.targetMetric
+            && command == other.command
+            && canHeader == other.canHeader
+            && extendedAddress == other.extendedAddress
+            && formula == other.formula
+            && signedByteIndex == other.signedByteIndex
+    }
 
     /// Die Sonder-PID, die im Fahrzeug-Profil gespeichert wird.
     func makeDefinition() -> CustomPIDDefinition {
@@ -155,6 +200,7 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
 
 enum PIDTemplateCatalog {
     private static let allBrands = Set(VehicleBrandGroup.allCases)
+    private static let vagBrands: Set<VehicleBrandGroup> = [.audi, .volkswagen, .skoda, .seat]
 
     /// Ohne den Rohwert 0 (-40 °C), er steht für "kein Sensor".
     private static let exhaustTemperatures: ClosedRange<Double> = -39...1_300
@@ -213,19 +259,19 @@ enum PIDTemplateCatalog {
         ),
         // VAG-Kandidaten, gelten nur bei plausibler Antwort als Treffer.
         ExtraPIDTemplate(
-            id: "vag-oil-11be", brandGroups: [.vag], targetMetric: .oilTemp,
+            id: "vag-oil-11be", brandGroups: vagBrands, targetMetric: .oilTemp,
             titleKey: .extraOilTempVAG1, command: "2211BE", canHeader: "7E0", responseHeader: "7E8",
             formula: "(((A*256)+B)-2731)/10", unit: "°C", plausibleRange: -20...160,
             expectedByteCount: 2
         ),
         ExtraPIDTemplate(
-            id: "vag-oil-11bd", brandGroups: [.vag], targetMetric: .oilTemp,
+            id: "vag-oil-11bd", brandGroups: vagBrands, targetMetric: .oilTemp,
             titleKey: .extraOilTempVAG2, command: "2211BD", canHeader: "7E0", responseHeader: "7E8",
             formula: "(((A*256)+B)-2731)/10", unit: "°C", plausibleRange: -20...160,
             noteKey: .extraNoteDashOil, expectedByteCount: 2
         ),
         ExtraPIDTemplate(
-            id: "vag-dsg-temp", brandGroups: [.vag], targetMetric: .transmissionTemp,
+            id: "vag-dsg-temp", brandGroups: vagBrands, targetMetric: .transmissionTemp,
             titleKey: .extraDSGTemp, command: "222104", canHeader: "7E1", responseHeader: "7E9",
             formula: "A", unit: "°C", plausibleRange: -20...160,
             noteKey: .extraNoteDSG
@@ -271,7 +317,12 @@ enum PIDTemplateCatalog {
             return models.contains(model)
         }
         let fallback = loaded.filter { $0.models == nil }
-        return matching + templates(for: brand) + fallback
+        let own = matching + templates(for: brand) + fallback
+        // Markenweite Codes der Schwestermarke, die in der eigenen Datei fehlen.
+        let siblings = brand.siblingSlugs.flatMap { bundled[$0] ?? [] }.filter { sibling in
+            sibling.models == nil && !own.contains { $0.isSameReading(as: sibling) }
+        }
+        return own + siblings
     }
 
     /// Modellpassende Vorlagen zuerst. Darin stehen gleiche Header und erweiterte Adressen

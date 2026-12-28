@@ -48,7 +48,8 @@ ELECTRIC_MODELS = {
     "kia": r"ev\d.*|.*-ev|niro-ev",
 }
 
-# Anzahl Kandidaten je Modell und Messwert, damit die Suche kurz bleibt.
+# Anzahl Kandidaten je Modell und Messwert, damit die Suche kurz bleibt. Signale hinter
+# Byte E oder mit erschlossener Einheit zählen getrennt und verdrängen so keinen anderen Code.
 CANDIDATE_LIMIT = 4
 
 CATEGORIES = {
@@ -85,7 +86,8 @@ RANGES = {
     "lambdaActual2": (0.5, 2),
     "knockRetard": (-30, 30),
     "timingAdvance": (-30, 60),
-    "misfireCount": (0, 65535),
+    # Ab 65000 beginnt der Bereich der 16-Bit-Ersatzwerte (0xFFFF = ungültig).
+    "misfireCount": (0, 64999),
     "railPressure": (0, 3500),
     "actualTorque": (-125, 130),
     "demandTorque": (-125, 130),
@@ -113,8 +115,12 @@ APP_UNITS = {
 PSI_IN_BAR = 0.0689475729
 
 # Umrechnung je Einheitenfamilie: OBDb-Einheit -> (Faktor, Versatz).
-TEMPERATURE = {"celsius": (1, 0), "fahrenheit": (5 / 9, -160 / 9)}
-BAR = {"bars": (1, 0), "kilopascal": (0.01, 0), "psi": (PSI_IN_BAR, 0), "megapascal": (10, 0)}
+KELVIN_OFFSET = -273.15
+TEMPERATURE = {"celsius": (1, 0), "kelvin": (1, KELVIN_OFFSET), "fahrenheit": (5 / 9, -160 / 9)}
+BAR = {
+    "bars": (1, 0), "kilopascal": (0.01, 0), "psi": (PSI_IN_BAR, 0), "megapascal": (10, 0),
+    "hectopascal": (0.001, 0), "millibars": (0.001, 0),
+}
 HPA = {"hectopascal": (1, 0), "millibars": (1, 0), "kilopascal": (10, 0), "bars": (1000, 0)}
 UNITS = {
     "oilTemp": TEMPERATURE, "transmissionTemp": TEMPERATURE, "catalystTemp": TEMPERATURE,
@@ -135,6 +141,25 @@ UNITS = {
     "dpfRegenActive": {"offon": (1, 0), "noyes": (1, 0), "yesno": (1, 0), "scalar": (1, 0)},
 }
 
+# Abweichende Schreibweisen derselben Einheit.
+UNIT_ALIASES = {
+    "c": "celsius", "°c": "celsius", "degc": "celsius", "centigrade": "celsius",
+    "k": "kelvin", "°k": "kelvin", "degk": "kelvin", "kelvins": "kelvin",
+    "f": "fahrenheit", "°f": "fahrenheit", "degf": "fahrenheit",
+    "g": "grams", "gram": "grams", "mg": "milligrams", "milligram": "milligrams",
+    "bar": "bars", "bara": "bars", "barg": "bars",
+    "hpa": "hectopascal", "hectopascals": "hectopascal", "mbar": "millibars", "millibar": "millibars",
+    "kpa": "kilopascal", "kilopascals": "kilopascal", "mpa": "megapascal", "megapascals": "megapascal",
+    "h": "hours", "hour": "hours", "min": "minutes", "minute": "minutes",
+    "s": "seconds", "sec": "seconds", "second": "seconds",
+    "km": "kilometers", "kilometer": "kilometers", "%": "percent",
+}
+# So kennzeichnet OBDb Signale ohne bekannte Einheit.
+NO_UNIT = (None, "unknown", "scalar")
+
+# Datenbytes, die der Formel-Auswerter der App kennt.
+BYTE_NAMES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
 # Wörter, die einen Sollwert, eine Anpassung oder einen Zähler statt eines Messwerts anzeigen.
 NOT_A_READING = re.compile(
     r"target|specified|commanded|set ?point|desired|adapt|threshold|limit|switch|voltage|"
@@ -148,6 +173,110 @@ class Skip(Exception):
     """Relevantes Signal, das nicht übernommen werden kann."""
 
 
+def unit_of(signal):
+    """Einheit in OBDb-Schreibweise, abweichende Schreibweisen vereinheitlicht."""
+    unit = signal.get("fmt", {}).get("unit")
+    if not isinstance(unit, str):
+        return None
+    lowered = unit.strip().lower()
+    return UNIT_ALIASES.get(lowered, lowered)
+
+
+def is_kelvin_offset(value):
+    return -273.2 <= value <= -273.0
+
+
+def scaling_of(signal):
+    """Faktor und Versatz je Rohwert-Bit in der Einheit des Signals."""
+    fmt = signal.get("fmt", {})
+    try:
+        multiplier, divisor = float(fmt.get("mul", 1)), float(fmt.get("div", 1))
+        summand = float(fmt.get("add", 0))
+    except (TypeError, ValueError):
+        raise Skip("Unvollständige Formel")
+    if divisor == 0 or multiplier == 0:
+        raise Skip("Unvollständige Formel")
+    return multiplier / divisor, summand
+
+
+def is_close(first, second):
+    return abs(first - second) <= max(abs(first), abs(second)) * 1e-3
+
+
+class Evidence:
+    """Was alle geladenen Fahrzeuge zusammen über eine Abfrage aussagen.
+
+    OBDb beschreibt dieselbe Abfrage in mehreren Repositories, teils ohne Einheit oder mit
+    vergessener Kelvin-Umrechnung. Eine vollständige Angabe zu exakt denselben Bytes
+    klärt solche Lücken.
+    """
+
+    def __init__(self):
+        self.scalings = collections.defaultdict(set)
+        self.units = collections.defaultdict(set)
+
+    @staticmethod
+    def key(signal, command):
+        fmt = signal.get("fmt", {})
+        return (
+            json.dumps(command.get("cmd"), sort_keys=True), str(command.get("hdr", "")).upper(),
+            str(command.get("eax", "")).upper(), fmt.get("bix", 0), fmt.get("len"),
+        )
+
+    def add(self, signal, command):
+        unit = unit_of(signal)
+        if unit in NO_UNIT:
+            return
+        key = self.key(signal, command)
+        self.units[key].add(unit)
+        try:
+            metric = classify(signal, command)
+            if metric is None or unit not in UNITS[metric]:
+                return
+            scale, summand = scaling_of(signal)
+        except Skip:
+            return
+        factor, offset = UNITS[metric][unit]
+        self.scalings[key, APP_UNITS[metric]].add(
+            (scale * factor, summand * factor + offset, bool(signal["fmt"].get("sign"))))
+
+    def has_kelvin_twin(self, metric, signal, command):
+        """Dieselben Bytes mit gleicher Teilung sind anderswo als Kelvin belegt."""
+        scale, _ = scaling_of(signal)
+        known = self.scalings.get((self.key(signal, command), APP_UNITS[metric]), ())
+        return any(is_close(scale, other) and is_kelvin_offset(offset) for other, offset, _ in known)
+
+    def missing_unit(self, metric, signal, command):
+        """Einheit eines Signals ohne Angabe, ``None`` wenn sie nicht eindeutig ist."""
+        name = str(signal.get("name", "")).lower()
+        units = UNITS[metric]
+        scale, summand = scaling_of(signal)
+        # Die Einheit steht im Namen: "…, h, bank 1" oder "…, grams".
+        if "hours" in units and re.search(r", (h|hours)(,|$)", name):
+            return "hours"
+        if "grams" in units and re.search(r", (g|grams)(,|$)", name):
+            return "grams"
+        # Ein Versatz von -273,1 rechnet bereits von Kelvin in °C um.
+        if units is TEMPERATURE and is_kelvin_offset(summand):
+            return "celsius"
+        # Gleiche Bytes, gleiche Umrechnung, anderswo mit Einheit. Nur wenn sich alle Angaben einig sind.
+        known = self.scalings.get((self.key(signal, command), APP_UNITS[metric]), set())
+        if len({(round(scale, 9), round(offset, 1), signed) for scale, offset, signed in known}) == 1:
+            known_scale, known_offset, signed = next(iter(known))
+            for unit, (factor, offset) in units.items():
+                if unit not in NO_UNIT and signed == bool(signal["fmt"].get("sign")) \
+                        and is_close(scale * factor, known_scale) \
+                        and abs(summand * factor + offset - known_offset) < 0.1:
+                    return unit
+        # Rußmasse als 16-Bit-Wert mit 0,01 je Bit: Nur Gramm ergibt einen möglichen Bereich.
+        # Nicht, wenn dieselben Bytes anderswo etwas anderes bedeuten.
+        if metric == "dpfSootMass" and unit_of(signal) == "unknown" and "soot mass" in name \
+                and signal.get("fmt", {}).get("len") == 16 and is_close(scale, 0.01) and summand == 0 \
+                and self.units.get(self.key(signal, command), set()) <= {"grams"}:
+            return "grams"
+        return None
+
+
 def classify(signal, command):
     """Messwert der App zu einem OBDb-Signal, ``None`` wenn es nicht gesucht wird.
 
@@ -157,7 +286,7 @@ def classify(signal, command):
     name = " ".join(str(signal.get("name", "")).lower().split())
     path = str(signal.get("path", "")).lower()
     suggested = signal.get("suggestedMetric")
-    unit = signal.get("fmt", {}).get("unit")
+    unit = unit_of(signal)
     is_gearbox = str(command.get("hdr", "")).upper() == "7E1" or path.startswith("transmission")
     bank2 = re.search(r"\bbank ?2\b|\bb2\b", name) is not None
     usable = NOT_A_READING.search(name) is None
@@ -273,10 +402,39 @@ def request_of(command):
     return request, header, response, address
 
 
-def convert(metric, signal):
-    """Formel in App-Schreibweise (Bytes A…E) samt Einheit und gültigem Bereich."""
+def conversions(metric, signal, command, evidence):
+    """Alle Formeln eines Signals als Paare (Zusatzpunkte, Vorlage), meist genau eine.
+
+    OBDb gibt manche Kelvin-Werte als °C ohne Umrechnung aus. Solche Rohwerte sind
+    vorzeichenlos und haben keinen Versatz, sonst ließe sich kein Frost darstellen.
+    """
     fmt = signal.get("fmt", {})
-    unit = fmt.get("unit")
+    scale, summand = scaling_of(signal)
+    suspicious = (
+        UNITS[metric] is TEMPERATURE and unit_of(signal) == "celsius" and summand == 0
+        and not fmt.get("sign") and fmt.get("len") == 16
+    )
+    if not suspicious:
+        return [(0, convert(metric, signal, command, evidence))]
+    is_kelvin = evidence.has_kelvin_twin(metric, signal, command)
+    if RANGES[metric][1] > 200:
+        # Bei Abgas- und Filterwerten wäre ein falscher Wert plausibel, also nur mit Beleg.
+        if is_kelvin:
+            return [(0, convert(metric, signal, command, evidence, is_kelvin=True))]
+        if is_close(scale, 0.1):
+            raise Skip("Temperatur: Kelvin oder °C unklar")
+        return [(0, convert(metric, signal, command, evidence))]
+    # Öltemperaturen enden bei 200, dort passt immer nur eine der beiden Lesarten.
+    result = [(0, convert(metric, signal, command, evidence))]
+    if is_kelvin:
+        result.append((1, convert(metric, signal, command, evidence, is_kelvin=True)))
+    return result
+
+
+def convert(metric, signal, command, evidence, is_kelvin=False):
+    """Formel in App-Schreibweise (Bytes A…Z) samt Einheit und gültigem Bereich."""
+    fmt = signal.get("fmt", {})
+    unit = unit_of(signal)
     name = str(signal.get("name", "")).lower()
 
     bix = fmt.get("bix", 0)
@@ -284,12 +442,14 @@ def convert(metric, signal):
     if not isinstance(bix, int) or not isinstance(length, int) or bix % 8 or length not in (8, 16, 24, 32):
         raise Skip("Bit-Feld nicht darstellbar")
     first, count = bix // 8, length // 8
-    if first < 0 or first + count > 5:
-        raise Skip("Hinter Byte E, nicht darstellbar")
+    if first < 0 or first + count > len(BYTE_NAMES):
+        raise Skip("Hinter Byte Z, nicht darstellbar")
     if "map" in fmt:
         raise Skip("Aufzählung statt Zahlenwert")
+    if unit not in UNITS[metric] and unit in NO_UNIT:
+        unit = evidence.missing_unit(metric, signal, command) or unit
     if unit not in UNITS[metric]:
-        label = "unbekannt" if unit in (None, "unknown", "scalar") else unit
+        label = "in OBDb nicht angegeben" if unit in NO_UNIT else fmt["unit"]
         raise Skip(f"Einheit passt nicht ({label} statt {APP_UNITS[metric] or 'Zähler'})")
 
     try:
@@ -302,6 +462,12 @@ def convert(metric, signal):
         raise Skip("Unvollständige Formel")
     if divisor == 0 or multiplier == 0:
         raise Skip("Unvollständige Formel")
+    if UNITS[metric] is TEMPERATURE:
+        if is_kelvin_offset(summand) and unit in ("celsius", "kelvin"):
+            # Gerundete Versätze wie -273,1 vereinheitlichen.
+            unit, summand = "celsius", KELVIN_OFFSET
+        elif is_kelvin:
+            unit = "kelvin"
 
     factor, offset = UNITS[metric][unit]
     signed = bool(fmt.get("sign"))
@@ -325,7 +491,9 @@ def convert(metric, signal):
     if metric == "boost":
         if signal.get("suggestedMetric") == "absoluteBoostPressure" or "absolute" in name:
             absolute = True
-        elif "relative" in name or "gauge" in name or minimum < 0:
+        elif str(fmt.get("unit", "")).lower() == "bara":
+            absolute = True
+        elif "relative" in name or "gauge" in name or minimum < 0 or str(fmt.get("unit", "")).lower() == "barg":
             absolute = False
         elif high >= 2.5:
             absolute = True
@@ -341,7 +509,7 @@ def convert(metric, signal):
     if not low < high:
         raise Skip("Wertebereich passt nicht zum Messwert")
 
-    letters = list("ABCDE"[first:first + count])
+    letters = list(BYTE_NAMES[first:first + count])
     if fmt.get("blsb"):
         letters.reverse()
     if count == 1:
@@ -372,7 +540,7 @@ def convert(metric, signal):
     }
     if signed:
         # Vorzeichen sitzt im höchstwertigen Byte.
-        result["signedByte"] = "ABCDE".index(letters[0])
+        result["signedByte"] = BYTE_NAMES.index(letters[0])
     if absolute:
         result["absolutePressure"] = True
     return result
@@ -389,7 +557,7 @@ def years_of(command, file_years):
     return file_years
 
 
-def templates_of_repo(signalsets, stats):
+def templates_of_repo(signalsets, stats, evidence):
     """Alle übernehmbaren Vorlagen eines Repositorys, beste Kandidaten zuerst."""
     found = {}
     for file_name, data in signalsets:
@@ -408,7 +576,7 @@ def templates_of_repo(signalsets, stats):
                         entry["responseHeader"] = response
                     if address:
                         entry["extendedAddress"] = address
-                    entry.update(convert(metric, signal))
+                    variants = conversions(metric, signal, command, evidence)
                 except Skip as reason:
                     key = str(reason)
                     stats["skipped"][key] += 1
@@ -424,18 +592,25 @@ def templates_of_repo(signalsets, stats):
                     + bool(re.search(r"model|calculat|variant|alternat|sensor 2| 2$", lowered))
                     + bool(command.get("dbg"))
                 )
-                identity = tuple(entry.get(k) for k in (
-                    "metric", "command", "canHeader", "responseHeader", "extendedAddress",
-                    "formula", "signedByte", "absolutePressure"))
                 years = years_of(command, file_years)
-                if identity in found:
-                    found[identity]["years"] = merge_years(found[identity]["years"], years)
-                else:
-                    found[identity] = {"entry": entry, "score": score, "years": years}
+                for extra_score, converted in variants:
+                    candidate = {**entry, **converted}
+                    identity = tuple(candidate.get(k) for k in (
+                        "metric", "command", "canHeader", "responseHeader", "extendedAddress",
+                        "formula", "signedByte", "absolutePressure"))
+                    is_extra = converted["bytes"] > 5 or (
+                        unit_of(signal) in NO_UNIT and unit_of(signal) not in UNITS[metric])
+                    if identity in found:
+                        found[identity]["years"] = merge_years(found[identity]["years"], years)
+                        found[identity]["is_extra"] &= is_extra
+                    else:
+                        found[identity] = {
+                            "entry": candidate, "score": score + extra_score, "years": years, "is_extra": is_extra,
+                        }
 
     per_metric = collections.defaultdict(list)
     for identity, item in sorted(found.items(), key=lambda pair: (pair[1]["score"], str(pair[0]))):
-        per_metric[item["entry"]["metric"]].append((identity, item))
+        per_metric[item["entry"]["metric"], item["is_extra"]].append((identity, item))
     result = []
     for items in per_metric.values():
         dropped = len(items) - CANDIDATE_LIMIT
@@ -551,19 +726,46 @@ def repos_of_brand(brand, repositories):
     return selected, electric
 
 
-def sync_brand(brand, source, repositories):
+def load_brand(brand, source, repositories):
+    """Lädt alle Repositories einer Marke: ``(Statistik, [(Modell, Dateien)])``."""
     stats = {
         "irrelevant": 0, "skipped": collections.Counter(), "examples": collections.defaultdict(list),
         "repos": 0, "failed": [], "empty": 0,
     }
     selected, stats["electric"] = repos_of_brand(brand, repositories)
-    merged = {}
+    loaded = []
     for name, model in selected:
         try:
-            signalsets = [(file, json.loads(raw.decode("utf-8-sig")))
-                          for file, raw in source.signalsets(name, repositories[name])]
-            items = templates_of_repo(signalsets, stats)
+            loaded.append((name, model, [
+                (file, json.loads(raw.decode("utf-8-sig")))
+                for file, raw in source.signalsets(name, repositories[name])
+            ]))
         except Exception as error:  # Ein kaputtes Repository stoppt nicht den ganzen Lauf.
+            print(f"::warning::{name}: {error}")
+            stats["failed"].append(name)
+    return stats, loaded
+
+
+def collect_evidence(brands):
+    evidence = Evidence()
+    for _, loaded in brands:
+        for name, _, signalsets in loaded:
+            try:
+                for _, data in signalsets:
+                    for command in data.get("commands", []):
+                        for signal in command.get("signals", []):
+                            evidence.add(signal, command)
+            except Exception as error:  # Wird beim Umrechnen als Fehler gezählt.
+                print(f"::warning::{name}: {error}")
+    return evidence
+
+
+def sync_brand(stats, loaded, evidence):
+    merged = {}
+    for name, model, signalsets in loaded:
+        try:
+            items = templates_of_repo(signalsets, stats, evidence)
+        except Exception as error:
             print(f"::warning::{name}: {error}")
             stats["failed"].append(name)
             continue
@@ -640,8 +842,10 @@ def main():
         "eigene Auto plausibel beantwortet.", "",
     ]
     total, failed = 0, 0
-    for brand in brands:
-        templates, stats = sync_brand(brand, source, repositories)
+    everything = [load_brand(brand, source, repositories) for brand in brands]
+    evidence = collect_evidence(everything)
+    for brand, (stats, loaded) in zip(brands, everything):
+        templates, stats = sync_brand(stats, loaded, evidence)
         report += report_section(brand, templates, stats)
         failed += len(stats["failed"])
         total += len(templates)

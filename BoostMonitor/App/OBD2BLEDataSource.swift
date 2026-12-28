@@ -66,6 +66,9 @@ struct OBD2AdapterState: Hashable, Sendable {
     var isLikelyNaturallyAspirated = false
     /// Fahrgestellnummer des verbundenen Autos, `nil` wenn es keine meldet.
     var vin: String?
+    /// Das Auto meldet in PID 0101 Selbstzündung. `false` heißt nicht sicher Benziner,
+    /// ältere Diesel setzen das Bit nicht.
+    var reportsDiesel = false
 
     /// Verwirft alle Erkenntnisse über das Fahrzeug und seine Sensoren.
     mutating func clearDetection() {
@@ -254,8 +257,10 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// So viele Fehlversuche in Folge, dann gilt ein Einzelwert als ausgefallen.
     private static let itemFailureLimit = 5
     private static let vehicleSilenceLimit = 6
-    /// Antwortfrist während der Extra-Suche: 0x40 × 4 ms = 256 ms.
+    /// Antwortfrist im Schnellscan der Extra-Suche: 0x40 × 4 ms = 256 ms.
     private static let scanTimeoutCommand = "ATST40"
+    /// Antwortfrist bei „Alle prüfen“ für langsame Steuergeräte: 0x70 × 4 ms = 448 ms.
+    private static let thoroughScanTimeoutCommand = "ATST70"
     /// Werkseinstellung des ELM327: 0x32 × 4 ms = 200 ms.
     private static let defaultTimeoutCommand = "ATST32"
     private static let maximumBufferLength = 4_096
@@ -342,8 +347,10 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var scanExtendedAddress: String?
     /// `true`, solange nach `ATCEA xx` kein Zurücksetzen folgte.
     private var isExtendedAddressActive = false
-    /// `true`, solange die kurze Antwortfrist `ATST` gelten kann.
-    private var isScanTimeoutShort = false
+    /// `true`, solange die Antwortfrist `ATST` der Suche gelten kann.
+    private var isScanTimeoutActive = false
+    /// „Alle prüfen“: längere Antwortfrist und eine Wiederholung nach Aussetzern.
+    private var isScanThorough = false
 
     // Freeze-Frame
     private var freezeFrameCompletion: ((Result<FreezeFrame, DiagnosticsError>) -> Void)?
@@ -494,8 +501,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     // MARK: Extra-Suche
 
     /// Hält das Live-Polling an. Liefert `false` ohne Fahrzeug oder bei laufender Suche.
-    /// Nach `true` muss immer `endExtraScan()` folgen.
-    func beginExtraScan() async -> Bool {
+    /// Nach `true` muss immer `endExtraScan()` folgen. `thorough` gibt langsamen
+    /// Steuergeräten mehr Zeit.
+    func beginExtraScan(thorough: Bool) async -> Bool {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard self.state.phase == .live, self.scanStart == nil,
@@ -504,6 +512,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     return
                 }
                 // Die Live-Schleife übergibt zwischen zwei Durchläufen.
+                self.isScanThorough = thorough
                 self.scanStart = continuation
             }
         }
@@ -578,14 +587,37 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
         }
         func request(then: @escaping ([[UInt8]]?) -> Void) {
-            sendRequest(command, timeout: 1) { response in
-                switch response {
-                case .data(let payloads): then(payloads)
-                // Nach einer Zeitüberschreitung kurz warten, damit nichts Verspätetes stört.
-                case nil: self.schedule(after: 0.3) { then(nil) }
-                default: then(nil)
+            attempt(retries: isScanThorough ? 1 : 0, then: then)
+        }
+        func attempt(retries: Int, then: @escaping ([[UInt8]]?) -> Void) {
+            // Nach einem Aussetzer kurz warten, damit nichts Verspätetes stört.
+            func pauseAndRetry() {
+                schedule(after: 0.3) {
+                    if retries > 0, !self.isScanEndPending {
+                        attempt(retries: retries - 1, then: then)
+                    } else {
+                        then(nil)
+                    }
                 }
             }
+            send(
+                command,
+                timeout: isScanThorough ? 1.5 : 1,
+                accepts: { OBD2HexParser.response($0, to: command) != .unrelated },
+                completion: { reply in
+                    guard case .text(let raw) = reply else {
+                        pauseAndRetry()
+                        return
+                    }
+                    if case .data(let payloads) = OBD2HexParser.response(raw, to: command) {
+                        then(payloads)
+                    } else if retries > 0, OBD2HexParser.isTemporaryFailure(raw, to: command) {
+                        pauseAndRetry()
+                    } else {
+                        then(nil)
+                    }
+                }
+            )
         }
 
         guard canHeader == nil || protocolNumber == 6 || protocolNumber == 8 else {
@@ -705,12 +737,12 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     }
 
     private func restoreDefaultTimeout(completion: @escaping () -> Void) {
-        guard isScanTimeoutShort else {
+        guard isScanTimeoutActive else {
             completion()
             return
         }
         sendExpectingOK(Self.defaultTimeoutCommand) { accepted in
-            self.isScanTimeoutShort = false
+            self.isScanTimeoutActive = false
             if accepted {
                 completion()
             } else {
@@ -733,7 +765,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         scanHeader = nil
         scanFilter = nil
         scanExtendedAddress = nil
-        isScanTimeoutShort = false
+        isScanTimeoutActive = false
         start?.resume(returning: false)
         probe?.resume(returning: nil)
     }
@@ -1128,6 +1160,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         updateState {
             $0.clearDetection()
             $0.vin = nil
+            $0.reportsDiesel = false
         }
     }
 
@@ -1516,9 +1549,24 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     self.updateState { $0.vin = vin }
                     self.session?.continuation.yield(.vehicleIdentified(vin))
                 }
-                self.startLiveData()
+                self.readEngineType()
             }
         )
+    }
+
+    /// Diesel-Bit aus PID 0101 als Vorschlag für den Extra-Scanner. Einmal je Verbindungsaufbau.
+    private func readEngineType() {
+        guard supportedPIDs.contains(0x01) else {
+            startLiveData()
+            return
+        }
+        sendRequest("0101") { response in
+            if case .data(let payloads) = response {
+                let isDiesel = OBD2HexParser.reportsDiesel(in: payloads)
+                self.updateState { $0.reportsDiesel = isDiesel }
+            }
+            self.startLiveData()
+        }
     }
 
     // MARK: Abfrageplan
@@ -1799,12 +1847,13 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         if scanStart != nil {
             // Keine nächste Runde: `finishExtraScan()` startet die Schleife wieder.
             isScanHolding = true
-            isScanTimeoutShort = true
-            sendAdapterCommand(Self.scanTimeoutCommand) { reply in
+            isScanTimeoutActive = true
+            let timeoutCommand = isScanThorough ? Self.thoroughScanTimeoutCommand : Self.scanTimeoutCommand
+            sendAdapterCommand(timeoutCommand) { reply in
                 // "?": Der Adapter kennt den Befehl nicht, dann gibt es nichts zurückzusetzen.
                 if case .text(let raw) = reply,
-                   OBD2HexParser.cleanedLines(raw, command: Self.scanTimeoutCommand).contains("?") {
-                    self.isScanTimeoutShort = false
+                   OBD2HexParser.cleanedLines(raw, command: timeoutCommand).contains("?") {
+                    self.isScanTimeoutActive = false
                 }
                 // Bricht die Verbindung vorher ab, gibt `abortExtraScan()` den Aufruf frei.
                 let start = self.scanStart
