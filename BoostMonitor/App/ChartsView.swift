@@ -31,6 +31,8 @@ struct ChartsView: View {
             .navigationTitle(tr(.tabHistory))
             .navigationBarTitleDisplayMode(.inline)
         }
+        .onAppear { manager.setChartsScreen(visible: true) }
+        .onDisappear { manager.setChartsScreen(visible: false) }
     }
 
     /// Antippbare Marken, welche der aktiven Werte gezeichnet werden.

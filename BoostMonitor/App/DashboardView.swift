@@ -308,7 +308,7 @@ struct DashboardView: View {
     /// Ohne Werte, die das verbundene Auto nicht liefert.
     private var config: DashboardConfig { manager.cockpitConfig }
     private var settings: DisplaySettings { manager.displaySettings }
-    private var accent: Color { manager.config.accentColor }
+    private var accent: Color { config.accentColor }
 
     /// Alle sichtbaren Werte, die nicht in einem großen Instrument stehen.
     private func remainingMetrics(excluding used: [TelemetryMetric]) -> [TelemetryMetric] {
@@ -1023,7 +1023,8 @@ private struct ShiftLightBar: View {
                 Capsule()
                     .fill(color ?? Theme.Colors.card)
                     .frame(height: 12)
-                    .shadow(color: color ?? .clear, radius: 5)
+                    // Leuchtsaum ohne Weichzeichner, die Leiste ändert sich laufend.
+                    .overlay(Capsule().stroke((color ?? .clear).opacity(0.35), lineWidth: 3))
             }
         }
         .accessibilityHidden(true)

@@ -27,13 +27,6 @@ enum SensorAvailability {
 }
 
 extension TelemetryManager {
-    /// Vom verbundenen Auto gemeldete Werte, `nil` ohne Erkennung (auch in der Simulation).
-    var supportedMetrics: Set<TelemetryMetric>? {
-        let sensors = adapterState.sensors
-        guard !sensors.isEmpty else { return nil }
-        return Set(sensors.filter(\.isSupported).compactMap(\.metric))
-    }
-
     func sensorState(_ metric: TelemetryMetric) -> SensorState {
         SensorAvailability.state(
             of: metric,
@@ -47,11 +40,6 @@ extension TelemetryManager {
     var unavailableMetrics: Set<TelemetryMetric> {
         guard supportedMetrics != nil else { return [] }
         return Set(TelemetryMetric.allCases.filter { sensorState($0) != .available })
-    }
-
-    /// Design und Layout, wie Cockpit, Verlauf und Kachel sie zeigen.
-    var cockpitConfig: DashboardConfig {
-        config.omittingUnavailable(unavailableMetrics)
     }
 
     /// Steht oben in der Liste: verfügbar oder im Cockpit eingeblendet.
