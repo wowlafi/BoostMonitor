@@ -727,7 +727,7 @@ extension L10n {
     static let anyCount = L10n("egal", "any")
     static let conversionNote = L10n("Notiz zur Umrechnung", "Conversion note")
     static let formula = L10n("Formel", "Formula")
-    static let formulaHint = L10n("Erlaubt sind A, B, C, D, Zahlen, + - * / und Klammern. Das Ergebnis muss in bar, °C, U/min, km/h, % oder V sein.", "Allowed: A, B, C, D, numbers, + - * / and parentheses. The result must be in bar, °C, RPM, km/h, % or V.")
+    static let formulaHint = L10n("Erlaubt sind A, B, C, D, E, Zahlen, + - * / und Klammern. Das Ergebnis muss in bar, °C, U/min, km/h, % oder V sein.", "Allowed: A, B, C, D, E, numbers, + - * / and parentheses. The result must be in bar, °C, RPM, km/h, % or V.")
     static let sampleBytes = L10n("Beispiel-Bytes, z. B. 0A 28", "Sample bytes, e.g. 0A 28")
     static let result = L10n("Ergebnis", "Result")
     static let formulaTester = L10n("Live-Formel-Tester", "Live formula tester")
@@ -798,4 +798,33 @@ extension L10n {
     static func activeAvailable(_ active: Int, _ available: Int) -> L10n {
         L10n("\(active) aktiv (\(available) verfügbar)", "\(active) active (\(available) available)")
     }
+}
+
+// MARK: - Extra-Sensoren
+
+extension L10n {
+    static func standardLimitReached(_ value: String) -> L10n { L10n("Standard-Limit \(value) erreicht", "Standard limit of \(value) reached") }
+    static let searchExtras = L10n("Nach Extras suchen", "Search for extras")
+    static let extrasTitle = L10n("Extra-Sensoren", "Extra sensors")
+    static let extrasBrand = L10n("Marke", "Brand")
+    static let extrasBrandUnknown = L10n("Andere / unbekannt", "Other / unknown")
+    static let extrasStart = L10n("Suche starten", "Start search")
+    static let extrasIntro = L10n("Liest nur. Die Live-Werte pausieren währenddessen ein paar Sekunden.", "Read-only. Live values pause for a few seconds meanwhile.")
+    static let extrasNeedsConnection = L10n("Verbinde zuerst den Adapter und schalte die Zündung ein.", "Connect the adapter and switch the ignition on first.")
+    static let extrasInterrupted = L10n("Die Suche wurde unterbrochen. Bitte erneut starten.", "The search was interrupted. Please start again.")
+    static let extrasCancelled = L10n("Suche abgebrochen.", "Search cancelled.")
+    static let extrasSimulation = L10n("Simulation: Das sind Beispieltreffer.", "Simulation: these are sample results.")
+    static func extrasSummary(_ checked: Int, _ hits: Int) -> L10n { L10n("\(checked) geprüft · \(hits) Treffer", "\(checked) checked · \(hits) found") }
+    static let extrasCheckValue = L10n("Kurz auf Plausibilität prüfen", "Briefly check that it is plausible")
+    static let extrasMoreCodes = L10n("Weitere markenspezifische Codes können über „Experte / Tuner“ oder ein JSON-Profil ergänzt werden.", "More brand-specific codes can be added via “Expert / tuner” or a JSON profile.")
+    static let extrasNoBoost = L10n("Kein erweiterter Ladedruck gefunden. Eigene Codes: „Experte / Tuner“ im Fahrzeug-Profil.", "No extended boost found. Own codes: “Expert / tuner” in the vehicle profile.")
+    static let extrasAdopt = L10n("Ausgewählte übernehmen", "Add selected")
+    static func extrasSavedTo(_ name: String) -> L10n { L10n("Wird im Profil „\(name)“ gespeichert.", "Saved to the profile “\(name)”.") }
+    static let extraOilTemp = L10n("Motoröltemperatur (Standard)", "Engine oil temperature (standard)")
+    static let extraBoostExtended = L10n("Ladedruck erweitert", "Extended boost pressure")
+    static let extraOilTempVAG1 = L10n("Motoröltemperatur (VAG 11BE)", "Engine oil temperature (VAG 11BE)")
+    static let extraOilTempVAG2 = L10n("Motoröltemperatur (VAG 11BD)", "Engine oil temperature (VAG 11BD)")
+    static let extraDSGTemp = L10n("DSG-Öltemperatur", "DSG oil temperature")
+    static let extraNoteDashOil = L10n("Bitte kurz gegen Tacho-Öltemp prüfen", "Please compare with the oil temperature in the dashboard")
+    static let extraNoteDSG = L10n("Nur bei passendem DSG — kurz prüfen", "Only with a matching DSG — please check")
 }

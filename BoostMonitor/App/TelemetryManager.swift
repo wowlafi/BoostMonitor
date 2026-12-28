@@ -867,6 +867,56 @@ final class TelemetryManager {
         updatePolling()
     }
 
+    // MARK: Extra-Suche
+
+    /// Die Suche läuft nur auf Knopfdruck und nur mit verbundenem Auto.
+    func beginExtraScan() async -> Bool {
+        guard dataSourceMode == .obd2, isRunning else { return false }
+        return await obd2Source.beginExtraScan()
+    }
+
+    func probeExtra(command: String, canHeader: String? = nil, responseHeader: String? = nil) async -> [[UInt8]]? {
+        await obd2Source.probeExtra(command: command, canHeader: canHeader, responseHeader: responseHeader)
+    }
+
+    func endExtraScan() {
+        obd2Source.endExtraScan()
+    }
+
+    func supportsElevenBitHeaders() async -> Bool {
+        await obd2Source.supportsElevenBitHeaders()
+    }
+
+    /// Speichert die Treffer im aktiven Profil und blendet ihre Werte ein. Eigene
+    /// PIDs bleiben erhalten, eine gleiche Abfrage wird aktualisiert statt verdoppelt.
+    func adoptExtras(_ templates: [ExtraPIDTemplate]) {
+        guard !templates.isEmpty else { return }
+        var updated = profile
+        for template in templates {
+            var definition = template.makeDefinition()
+            if let index = updated.customPIDs.firstIndex(where: {
+                $0.targetMetric == definition.targetMetric
+                    && $0.normalizedCommand == definition.normalizedCommand
+                    && $0.normalizedCANHeader == definition.normalizedCANHeader
+            }) {
+                definition.id = updated.customPIDs.remove(at: index).id
+            }
+            // Vorn einsortiert: Je Wert wird die erste aktive PID abgefragt.
+            updated.customPIDs.insert(definition, at: 0)
+            if template.targetMetric == .boost {
+                updated.preferCustomBoostPID = true
+                if updated.scales.boostMaxBar <= 2.0 {
+                    updated.scales.boostMaxBar = 2.5
+                }
+            }
+        }
+        profileStore.update(updated)
+        for template in templates {
+            setMetric(template.targetMetric, visible: true)
+        }
+        Haptics.play(.success)
+    }
+
     // MARK: Adapter-Diagnose
 
     func adapterDiagnostics() async -> AdapterDiagnostics {
@@ -1374,7 +1424,7 @@ final class TelemetryManager {
             connection: connection,
             warning: warning,
             settings: displaySettings,
-            config: config,
+            config: cockpitConfig,
             // Ohne Schwelle gilt der Motor nie als kalt.
             warmOilTemperature: profile.limits.warmUpOilTempC ?? -100,
             profileName: profile.shortName

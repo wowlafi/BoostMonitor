@@ -4,7 +4,7 @@ import Foundation
 
 /// Herstellerspezifische Leseabfrage, zum Beispiel Getriebeöltemperatur über Modus 22.
 ///
-/// Die Formel rechnet die Datenbytes `A`…`D` in die Basiseinheit um (bar, °C,
+/// Die Formel rechnet die Datenbytes `A`…`E` in die Basiseinheit um (bar, °C,
 /// U/min, km/h, % oder Volt).
 struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     /// Nur lesende Dienste sind erlaubt. Schreib- und Stellbefehle werden nie gesendet.
@@ -108,6 +108,10 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     /// Rechnet die Datenbytes einer Antwort um. `nil` bei jeder Art von Fehler.
     func decode(_ bytes: [UInt8]) -> Double? {
         if let expectedByteCount, bytes.count < expectedByteCount { return nil }
+        // 0170: Byte A sagt, welche Felder gültig sind. Bit 1 = gemessener Ladedruck (D, E).
+        if normalizedCommand == "0170" {
+            guard bytes.count >= 5, bytes[0] & 0x02 != 0 else { return nil }
+        }
         guard case .success(let value) = FormulaEvaluator.evaluate(formula, bytes: bytes),
               plausibleRange.contains(value) else { return nil }
         return value

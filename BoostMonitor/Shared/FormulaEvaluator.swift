@@ -27,7 +27,7 @@ enum FormulaError: Error, Equatable, Sendable {
     }
 }
 
-/// Deterministischer Recursive-Descent-Auswerter für `A B C D`, Dezimalzahlen,
+/// Deterministischer Recursive-Descent-Auswerter für `A B C D E`, Dezimalzahlen,
 /// `+ - * /` und Klammern. Er wirft keine Ausnahmen und kann nicht abstürzen.
 ///
 /// ausdruck = term { ("+" | "-") term }
@@ -36,7 +36,7 @@ enum FormulaError: Error, Equatable, Sendable {
 struct FormulaEvaluator {
     private static let maximumLength = 200
     private static let maximumDepth = 32
-    private static let variableNames: [Character] = ["A", "B", "C", "D"]
+    private static let variableNames: [Character] = ["A", "B", "C", "D", "E"]
 
     private let characters: [Character]
     private let bytes: [UInt8]
