@@ -172,6 +172,10 @@ extension L10n {
         case .dpfRegenActive: english = "DPF regeneration active"
         case .exhaustGasTemp1: english = "Exhaust gas temperature bank 1"
         case .exhaustGasTemp2: english = "Exhaust gas temperature bank 2"
+        case .lambdaActual1: english = "Actual lambda bank 1"
+        case .lambdaActual2: english = "Actual lambda bank 2"
+        case .knockRetard: english = "Knock ignition retard"
+        case .misfireCount: english = "Misfires"
         }
         return L10n(metric.spec.title, english)
     }
@@ -214,6 +218,10 @@ extension L10n {
         case .dpfRegenActive: english = "REGEN"
         case .exhaustGasTemp1: english = "EGT 1"
         case .exhaustGasTemp2: english = "EGT 2"
+        case .lambdaActual1: english = "λ 1"
+        case .lambdaActual2: english = "λ 2"
+        case .knockRetard: english = "KNOCK"
+        case .misfireCount: english = "MISF"
         }
         return L10n(metric.spec.shortLabel, english)
     }
@@ -438,6 +446,14 @@ extension L10n {
     static let rows = L10n("Zeilen", "Rows")
     static let csvFormat = L10n("CSV-Format", "CSV format")
     static let recordingFooter = L10n("Eine Datei entsteht nur, wenn du die Aufnahme startest. Trennt die Verbindung, endet die Aufnahme. Nicht gelieferte Werte bleiben leer. Ein geändertes Format gilt ab der nächsten Aufnahme.", "A file is only created when you start recording. If the connection drops, recording ends. Values not delivered stay empty. A changed format applies from the next recording.")
+    static let recordingScope = L10n("Aufnahme-Umfang", "Recording scope")
+    static let scopeAll = L10n("Alle verfügbaren Werte", "All available values")
+    static let scopeVisible = L10n("Nur im Cockpit sichtbare Werte", "Only values visible in the cockpit")
+    static let scopeCustom = L10n("Eigene Auswahl", "Custom selection")
+    static let scopeSelectAll = L10n("Alle", "All")
+    static let scopeSelectNone = L10n("Keine", "None")
+    static let scopeFooter = L10n("Gilt ab der nächsten Aufnahme. Ist nichts ausgewählt, werden alle verfügbaren Werte aufgezeichnet.", "Applies from the next recording. With nothing selected, all available values are recorded.")
+    static let scopeLocked = L10n("Während der Aufnahme ist die Auswahl gesperrt.", "The selection is locked while recording.")
     static let noRecordings = L10n("Noch keine Aufzeichnungen.", "No recordings yet.")
     static let delete = L10n("Löschen", "Delete")
     static let logsFooter = L10n("Antippen zeigt die Kurven. Zum Löschen nach links wischen.", "Tap to see the curves. Swipe left to delete.")
@@ -858,6 +874,11 @@ extension L10n {
     static func extrasSkipped(_ count: Int) -> L10n { L10n("\(count) übersprungen", "\(count) skipped") }
     static let extrasCommunity = L10n("Community-Vorlage — bitte kurz prüfen", "Community template — please check briefly")
     static func extrasModelYears(_ first: Int, _ last: Int) -> L10n { L10n("Modelljahre \(first)–\(last)", "Model years \(first)–\(last)") }
+    static let extendedAddressField = L10n("Erweiterte Adresse (BMW, optional)", "Extended address (BMW, optional)")
+    static let pidExtendedAddress = L10n("Erweiterte Adresse: 2 Hex-Zeichen, nur mit CAN-Header.", "Extended address: 2 hex characters, only with a CAN header.")
+    static let extrasModel = L10n("Modell", "Model")
+    static let extrasModelAll = L10n("Nicht gewählt", "Not selected")
+    static let extrasModelHint = L10n("Mit gewähltem Modell probiert die Suche zusätzlich dessen Community-Codes, und zwar zuerst.", "With a model selected, the search also tries its community codes, and tries them first.")
     static func extrasSource(_ name: String) -> L10n { L10n("Quelle: \(name)", "Source: \(name)") }
     static let extrasAdopt = L10n("Ausgewählte übernehmen", "Add selected")
     static func extrasSavedTo(_ name: String) -> L10n { L10n("Wird im Profil „\(name)“ gespeichert.", "Saved to the profile “\(name)”.") }

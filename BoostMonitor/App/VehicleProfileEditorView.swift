@@ -610,6 +610,7 @@ private struct CustomPIDEditorView: View {
         Section {
             hexField(tr(.canHeaderField), text: optionalText(\.canHeader))
             hexField(tr(.responseHeaderField), text: optionalText(\.responseHeader))
+            hexField(tr(.extendedAddressField), text: optionalText(\.extendedAddress))
             NumberRow(tr(.interval), value: $definition.pollingIntervalSeconds)
         } header: {
             Text(tr(.ecuOptional))

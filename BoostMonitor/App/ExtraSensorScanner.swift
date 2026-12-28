@@ -37,7 +37,13 @@ final class ExtraSensorScanner {
     }
 
     /// `checksAll`: jede Vorlage prüfen, auch wenn der Messwert schon gefunden ist.
-    func start(manager: TelemetryManager, brand: VehicleBrandGroup, checksAll: Bool) {
+    func start(
+        manager: TelemetryManager,
+        brand: VehicleBrandGroup,
+        slugs: [String],
+        model: String?,
+        checksAll: Bool
+    ) {
         guard !isRunning else { return }
         isRunning = true
         outcome = .none
@@ -47,7 +53,7 @@ final class ExtraSensorScanner {
         skipped = 0
         total = 0
         task = Task { [weak self] in
-            await self?.run(manager: manager, brand: brand, checksAll: checksAll)
+            await self?.run(manager: manager, brand: brand, slugs: slugs, model: model, checksAll: checksAll)
             self?.isRunning = false
         }
     }
@@ -84,7 +90,13 @@ final class ExtraSensorScanner {
         !checksAll && hits.contains { $0.template.targetMetric == template.targetMetric }
     }
 
-    private func run(manager: TelemetryManager, brand: VehicleBrandGroup, checksAll: Bool) async {
+    private func run(
+        manager: TelemetryManager,
+        brand: VehicleBrandGroup,
+        slugs: [String],
+        model: String?,
+        checksAll: Bool
+    ) async {
         if manager.dataSourceMode == .simulation {
             await runSimulation(brand: brand, checksAll: checksAll)
             return
@@ -101,13 +113,13 @@ final class ExtraSensorScanner {
         // Was das Auto schon als Standardwert meldet, muss nicht gesucht werden.
         let reportsOilTemp = manager.supportedMetrics?.contains(.oilTemp) == true
         let reported = await manager.reportedStandardPIDs()
-        let candidates = PIDTemplateCatalog.templates(for: brand).filter { template in
+        let candidates = PIDTemplateCatalog.candidates(for: brand, slugs: slugs, model: model).filter { template in
             if template.canHeader != nil { return allowsHeaders }
             // Laut Bitmaske nicht vorhanden: nur im vollen Lauf trotzdem probieren.
             if !checksAll, let pid = template.requiredSupportedPID, !reported.contains(pid) { return false }
             return !(template.command == "015C" && reportsOilTemp)
         }
-        let templates = PIDTemplateCatalog.groupedByHeader(candidates)
+        let templates = PIDTemplateCatalog.groupedByHeader(candidates, model: model)
         total = templates.count
 
         var ambientBar = manager.profile.ambientPressureFallbackBar
@@ -125,13 +137,14 @@ final class ExtraSensorScanner {
                 skipped += 1
                 continue
             }
-            let key = [template.command, template.canHeader, template.responseHeader]
+            let key = [template.command, template.canHeader, template.responseHeader, template.extendedAddress]
             var payloads = answers[key]
             if payloads == nil {
                 payloads = await manager.probeExtra(
                     command: template.command,
                     canHeader: template.canHeader,
-                    responseHeader: template.responseHeader
+                    responseHeader: template.responseHeader,
+                    extendedAddress: template.extendedAddress
                 )
                 answers[key] = payloads ?? []
             }

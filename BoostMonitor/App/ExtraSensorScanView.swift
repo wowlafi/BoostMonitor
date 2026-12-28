@@ -8,6 +8,8 @@ struct ExtraSensorScanView: View {
     /// Von Hand gewählte Marke, `nil` = aus der FIN übernehmen.
     @State private var chosenBrand: VehicleBrandGroup?
     @State private var checksAll = false
+    /// Gewähltes Modell für die OBDb-Vorlagen, leer = keines.
+    @State private var model = ""
 
     private var accent: Color { manager.config.accentColor }
 
@@ -19,6 +21,19 @@ struct ExtraSensorScanView: View {
 
     private var brand: VehicleBrandGroup {
         chosenBrand ?? detectedBrand?.group ?? .unknown
+    }
+
+    private var slugs: [String] {
+        VINBrandDetector.templateSlugs(group: brand, detected: detectedBrand)
+    }
+
+    private var models: [String] {
+        PIDTemplateCatalog.models(slugs: slugs)
+    }
+
+    /// `nil`, solange keines gewählt ist oder es nicht zur Marke passt.
+    private var chosenModel: String? {
+        models.contains(model) ? model : nil
     }
 
     private var canScan: Bool {
@@ -69,6 +84,24 @@ struct ExtraSensorScanView: View {
             .pickerStyle(.menu)
             .disabled(scanner.isRunning)
 
+            if !models.isEmpty {
+                Picker(selection: Binding(get: { chosenModel ?? "" }, set: { model = $0 })) {
+                    Text(tr(.extrasModelAll)).tag("")
+                    ForEach(models, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(tr(.extrasModel))
+                        Text(tr(.extrasModelHint))
+                            .dashFont(12)
+                            .foregroundStyle(Theme.Colors.textSecondary)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(scanner.isRunning)
+            }
+
             Toggle(isOn: $checksAll) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr(.extrasCheckAll))
@@ -86,7 +119,13 @@ struct ExtraSensorScanView: View {
                 }
             } else {
                 Button {
-                    scanner.start(manager: manager, brand: brand, checksAll: checksAll)
+                    scanner.start(
+                        manager: manager,
+                        brand: brand,
+                        slugs: slugs,
+                        model: chosenModel,
+                        checksAll: checksAll
+                    )
                 } label: {
                     Label(tr(.extrasStart), systemImage: "sparkle.magnifyingglass")
                 }
@@ -199,7 +238,7 @@ struct ExtraSensorScanView: View {
         let missesBoost = manager.dataSourceMode == .obd2
             && manager.adapterState.hasReachedSensorLimit
             && !scanner.hits.contains { $0.template.targetMetric == .boost }
-        let lacksCodes = !PIDTemplateCatalog.hasManufacturerCodes(for: brand)
+        let lacksCodes = !PIDTemplateCatalog.hasManufacturerCodes(for: brand, slugs: slugs)
 
         if missesBoost || lacksCodes {
             Section {

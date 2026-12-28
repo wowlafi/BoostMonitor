@@ -236,7 +236,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private static let extraPIDs: Set<StandardPID> = [
         .shortTermFuelTrim, .longTermFuelTrim, .runTimeSinceStart, .fuelTankLevel,
         .catalystTemperature, .commandedEquivalenceRatio, .engineFuelRate,
-        .driverDemandTorque, .actualEngineTorque
+        .driverDemandTorque, .actualEngineTorque,
+        .lambdaBank1Voltage, .lambdaBank1Current, .lambdaBank2Voltage, .lambdaBank2Current,
+        .lambdaBank2FourBankVoltage, .lambdaBank2FourBankCurrent
     ]
     /// Während des Timers kommt so oft ein anderer Wert zwischen zwei Tempo-Abfragen.
     private static let priorityOtherSpacing: TimeInterval = 0.5
@@ -337,6 +339,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// Gerade gesetzter Sende-Header und Empfangsfilter der Suche, `nil` = Standard.
     private var scanHeader: String?
     private var scanFilter: String?
+    private var scanExtendedAddress: String?
+    /// `true`, solange nach `ATCEA xx` kein Zurücksetzen folgte.
+    private var isExtendedAddressActive = false
     /// `true`, solange die kurze Antwortfrist `ATST` gelten kann.
     private var isScanTimeoutShort = false
 
@@ -507,7 +512,12 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// Sendet genau eine lesende Anfrage. `nil` bei `NO DATA`, Fehler, `7F` oder Zeitüberschreitung.
     /// Header und Empfangsfilter bleiben für die nächste gleiche Anfrage stehen,
     /// `endExtraScan()` setzt sie zurück.
-    func probeExtra(command: String, canHeader: String?, responseHeader: String?) async -> [[UInt8]]? {
+    func probeExtra(
+        command: String,
+        canHeader: String?,
+        responseHeader: String?,
+        extendedAddress: String?
+    ) async -> [[UInt8]]? {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard self.isScanHolding, !self.isScanEnding, !self.isScanProbing,
@@ -517,12 +527,17 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 }
                 self.scanProbe = continuation
                 self.isScanProbing = true
-                self.runProbe(command: command, canHeader: canHeader, responseHeader: responseHeader)
+                self.runProbe(
+                    command: command,
+                    canHeader: canHeader,
+                    responseHeader: responseHeader,
+                    extendedAddress: extendedAddress
+                )
             }
         }
     }
 
-    /// Setzt `ATST`, `ATSH` und `ATCRA` zurück und startet das Live-Polling wieder. Mehrfach aufrufbar.
+    /// Setzt `ATST`, `ATCEA`, `ATSH` und `ATCRA` zurück und startet das Live-Polling wieder. Mehrfach aufrufbar.
     func endExtraScan() {
         queue.async {
             guard self.isScanHolding, !self.isScanEnding else { return }
@@ -551,7 +566,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
-    private func runProbe(command: String, canHeader: String?, responseHeader: String?) {
+    private func runProbe(command: String, canHeader: String?, responseHeader: String?, extendedAddress: String?) {
         func done(_ payloads: [[UInt8]]?) {
             let continuation = scanProbe
             scanProbe = nil
@@ -577,7 +592,11 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             done(nil)
             return
         }
-        selectScanHeader(canHeader, filter: canHeader == nil ? nil : responseHeader) { accepted in
+        selectScanHeader(
+            canHeader,
+            filter: canHeader == nil ? nil : responseHeader,
+            extendedAddress: canHeader == nil ? nil : extendedAddress
+        ) { accepted in
             if accepted {
                 request(then: done)
             } else {
@@ -586,13 +605,22 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
-    /// Schaltet Header und Empfangsfilter nur um, wenn sie sich wirklich ändern. Nach einem
-    /// abgelehnten Befehl gilt wieder der Standard und `completion` erhält `false`.
-    private func selectScanHeader(_ header: String?, filter: String?, completion: @escaping (Bool) -> Void) {
+    /// Schaltet Header, erweiterte Adresse und Empfangsfilter nur um, wenn sie sich wirklich
+    /// ändern. Nach einem abgelehnten Befehl gilt wieder der Standard und `completion` erhält `false`.
+    private func selectScanHeader(
+        _ header: String?,
+        filter: String?,
+        extendedAddress: String?,
+        completion: @escaping (Bool) -> Void
+    ) {
+        func clearSelection() {
+            scanHeader = nil
+            scanFilter = nil
+            scanExtendedAddress = nil
+        }
         func reject() {
             restoreStandardHeader {
-                self.scanHeader = nil
-                self.scanFilter = nil
+                clearSelection()
                 completion(false)
             }
         }
@@ -610,9 +638,23 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 completion(true)
             }
         }
+        func setExtendedAddress() {
+            guard scanExtendedAddress != extendedAddress, let extendedAddress else {
+                setFilter()
+                return
+            }
+            selectExtendedAddress(extendedAddress) { accepted in
+                guard accepted else {
+                    reject()
+                    return
+                }
+                self.scanExtendedAddress = extendedAddress
+                setFilter()
+            }
+        }
         func setHeader() {
             guard scanHeader != header, let header else {
-                setFilter()
+                setExtendedAddress()
                 return
             }
             sendExpectingOK("ATSH" + header) { accepted in
@@ -621,26 +663,34 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     return
                 }
                 self.scanHeader = header
-                setFilter()
+                setExtendedAddress()
             }
         }
 
         // Ein alter Filter würde die Antworten anderer Steuergeräte verschlucken.
-        guard (scanHeader != nil && header == nil) || (scanFilter != nil && filter == nil) else {
+        guard (scanHeader != nil && header == nil)
+                || (scanFilter != nil && filter == nil)
+                || (scanExtendedAddress != nil && extendedAddress == nil) else {
             setHeader()
             return
         }
         restoreStandardHeader {
-            self.scanHeader = nil
-            self.scanFilter = nil
+            clearSelection()
             setHeader()
         }
+    }
+
+    private func selectExtendedAddress(_ address: String, completion: @escaping (Bool) -> Void) {
+        // Auch bei ausbleibender Bestätigung muss später zurückgesetzt werden.
+        isExtendedAddressActive = true
+        sendExpectingOK("ATCEA" + address, completion: completion)
     }
 
     private func finishExtraScan() {
         let resume = {
             self.scanHeader = nil
             self.scanFilter = nil
+            self.scanExtendedAddress = nil
             self.isScanHolding = false
             self.isScanEnding = false
             self.runCycle()
@@ -682,6 +732,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         isScanEndPending = false
         scanHeader = nil
         scanFilter = nil
+        scanExtendedAddress = nil
         isScanTimeoutShort = false
         start?.resume(returning: false)
         probe?.resume(returning: nil)
@@ -1065,6 +1116,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         responseTimes = []
         speedSample = nil
         headersMayBeActive = false
+        isExtendedAddressActive = false
         abortExtraScan()
         finishDiagnostics(.failure(.interrupted))
         finishFreezeFrame(.failure(.interrupted))
@@ -1506,7 +1558,19 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         case .fuelRate: return .engineFuelRate
         case .demandTorque: return .driverDemandTorque
         case .actualTorque: return .actualEngineTorque
+        case .lambdaActual1:
+            return isSupported(.lambdaBank1Voltage) ? .lambdaBank1Voltage : .lambdaBank1Current
+        case .lambdaActual2:
+            return isSupported(lambdaBank2PIDs.voltage) ? lambdaBank2PIDs.voltage : lambdaBank2PIDs.current
+        case .knockRetard, .misfireCount: return nil
         }
+    }
+
+    /// Welche PIDs Bank 2 Sonde 1 meinen, hängt von der Zählweise der Sonden ab (`011D`).
+    private var lambdaBank2PIDs: (voltage: StandardPID, current: StandardPID) {
+        supportedPIDs.contains(0x1D)
+            ? (.lambdaBank2FourBankVoltage, .lambdaBank2FourBankCurrent)
+            : (.lambdaBank2Voltage, .lambdaBank2Current)
     }
 
     private func isSupported(_ pid: StandardPID) -> Bool {
@@ -1564,7 +1628,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                      .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
                      .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque,
                      .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
-                     .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
+                     .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2,
+                     .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount:
                     slowItems.append(item)
                 }
             }
@@ -1924,21 +1989,35 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
         }
 
-        sendExpectingOK("ATSH" + header) { accepted in
-            guard accepted else {
-                restoreAndFinish(nil)
-                return
-            }
+        func setFilterAndRequest() {
             guard let responseHeader = definition.normalizedResponseHeader else {
-                self.requestCustom(definition, completion: restoreAndFinish)
+                requestCustom(definition, completion: restoreAndFinish)
                 return
             }
-            self.sendExpectingOK("ATCRA" + responseHeader) { accepted in
+            sendExpectingOK("ATCRA" + responseHeader) { accepted in
                 guard accepted else {
                     restoreAndFinish(nil)
                     return
                 }
                 self.requestCustom(definition, completion: restoreAndFinish)
+            }
+        }
+
+        sendExpectingOK("ATSH" + header) { accepted in
+            guard accepted else {
+                restoreAndFinish(nil)
+                return
+            }
+            guard let address = definition.normalizedExtendedAddress else {
+                setFilterAndRequest()
+                return
+            }
+            self.selectExtendedAddress(address) { accepted in
+                if accepted {
+                    setFilterAndRequest()
+                } else {
+                    restoreAndFinish(nil)
+                }
             }
         }
     }
@@ -1967,13 +2046,29 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
         }
 
-        sendExpectingOK("ATCRA") { cleared in
-            if cleared {
-                setHeader()
-                return
+        func clearFilter() {
+            sendExpectingOK("ATCRA") { cleared in
+                if cleared {
+                    setHeader()
+                    return
+                }
+                // Manche Nachbauten kennen `ATCRA` ohne Angabe nicht.
+                self.sendExpectingOK("ATAR") { _ in setHeader() }
             }
-            // Manche Nachbauten kennen `ATCRA` ohne Angabe nicht.
-            self.sendExpectingOK("ATAR") { _ in setHeader() }
+        }
+
+        guard isExtendedAddressActive else {
+            clearFilter()
+            return
+        }
+        // `ATCEA` ohne Angabe schaltet die erweiterte Adressierung wieder ab.
+        sendExpectingOK("ATCEA") { accepted in
+            if accepted {
+                self.isExtendedAddressActive = false
+                clearFilter()
+            } else {
+                self.resetAdapterSettings(completion: completion)
+            }
         }
     }
 
@@ -1981,6 +2076,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private func resetAdapterSettings(completion: @escaping () -> Void) {
         func run(_ commands: [String]) {
             guard let command = commands.first else {
+                // `ATD` hat auch die erweiterte Adresse gelöscht.
+                isExtendedAddressActive = false
                 completion()
                 return
             }
@@ -2045,6 +2142,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             actualTorque: standard(.actualEngineTorque)
         )
         data.speedSample = speedSample
+        data.lambdaActual1 = standard(.lambdaBank1Voltage) ?? standard(.lambdaBank1Current)
+        data.lambdaActual2 = standard(lambdaBank2PIDs.voltage) ?? standard(lambdaBank2PIDs.current)
         for definition in configuration.activeCustomPIDs {
             guard let value = values[PollItem.custom(definition).key] else { continue }
             let metric = definition.targetMetric

@@ -21,6 +21,10 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     var canHeader: String?
     /// Empfangsfilter für `ATCRA`, zum Beispiel "7E9".
     var responseHeader: String?
+    /// Erweiterte CAN-Adresse für `ATCEA` (BMW), zum Beispiel "12". `nil` = normale Adressierung.
+    var extendedAddress: String?
+    /// Stelle des High-Bytes (0 = A) eines Werts mit Vorzeichen, `nil` = ohne Vorzeichen.
+    var signedByteIndex: Int?
     /// Mindestanzahl Datenbytes, `nil` = keine Vorgabe.
     var expectedByteCount: Int?
     var formula = "A"
@@ -52,6 +56,11 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         return text.isEmpty ? nil : text
     }
 
+    var normalizedExtendedAddress: String? {
+        let text = Self.hexText(extendedAddress)
+        return text.isEmpty ? nil : text
+    }
+
     /// Erster Fehler der Definition, `nil` wenn sie gesendet werden darf.
     var validationError: String? {
         let request = normalizedCommand
@@ -70,6 +79,11 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
             }
             guard normalizedCANHeader != nil else {
                 return tr(.pidResponseNeedsCAN)
+            }
+        }
+        if let address = normalizedExtendedAddress {
+            guard Self.isHex(address), address.count == 2, normalizedCANHeader != nil else {
+                return tr(.pidExtendedAddress)
             }
         }
         if let error = FormulaEvaluator.syntaxError(in: formula) {
@@ -109,6 +123,9 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         case .dpfRegenDistance: return 0...100_000
         case .dpfRegenTime: return 0...1_000_000
         case .dpfRegenActive: return 0...1
+        case .lambdaActual1, .lambdaActual2: return 0.4...2
+        case .knockRetard: return -48...48
+        case .misfireCount: return 0...65_535
         }
     }
 
@@ -128,7 +145,7 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
 
     /// Reines Formel-Ergebnis ohne Plausibilitätsprüfung.
     func evaluate(_ bytes: [UInt8]) -> Result<Double, FormulaError> {
-        let signed = FlaggedPIDLayout.layout(for: normalizedCommand)?.signedHighByte
+        let signed = signedByteIndex ?? FlaggedPIDLayout.layout(for: normalizedCommand)?.signedHighByte
         let values = bytes.enumerated().map { index, byte in
             index == signed ? Double(Int8(bitPattern: byte)) : Double(byte)
         }
@@ -138,6 +155,7 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, name, targetMetric, isEnabled, command, canHeader, responseHeader
         case expectedByteCount, formula, pollingIntervalSeconds, unitConversionNote, isAbsolutePressure
+        case extendedAddress, signedByteIndex
     }
 
     init(from decoder: any Decoder) throws {
@@ -156,6 +174,8 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         command = (try? container.decode(String.self, forKey: .command)) ?? command
         canHeader = try? container.decode(String.self, forKey: .canHeader)
         responseHeader = try? container.decode(String.self, forKey: .responseHeader)
+        extendedAddress = try? container.decodeIfPresent(String.self, forKey: .extendedAddress)
+        signedByteIndex = try? container.decodeIfPresent(Int.self, forKey: .signedByteIndex)
         expectedByteCount = try? container.decode(Int.self, forKey: .expectedByteCount)
         formula = (try? container.decode(String.self, forKey: .formula)) ?? formula
         let interval = (try? container.decode(Double.self, forKey: .pollingIntervalSeconds))
@@ -628,7 +648,8 @@ extension VehicleProfile {
              .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
              .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque,
              .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
-             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2,
+             .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount:
             return metric.valueRange
         }
     }

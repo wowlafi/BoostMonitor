@@ -94,6 +94,14 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case dpfRegenActive
     case exhaustGasTemp1
     case exhaustGasTemp2
+    /// Ist-Lambda Bank 1, Sensor 1 (`0124` / `0134`).
+    case lambdaActual1
+    /// Ist-Lambda Bank 2, Sensor 1.
+    case lambdaActual2
+    /// Zündrücknahme durch die Klopfregelung in Grad, nur über Sonder-PID.
+    case knockRetard
+    /// Zündaussetzer-Zähler, nur über Sonder-PID.
+    case misfireCount
 
     /// In Phase 4.5 neu. Sie sind zunächst ausgeblendet, damit bestehende Layouts gleich bleiben.
     static let addedInPhase45: Set<TelemetryMetric> = [.speed, .engineLoad, .railPressure, .transmissionTemp]
@@ -106,8 +114,13 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     /// Alle nachträglich ergänzten Werte. Gespeicherte Layouts, die sie noch nicht kennen,
     /// blenden sie aus.
     static var addedLater: Set<TelemetryMetric> {
-        addedInPhase45.union(addedInPhase5).union(addedInPhase6).union(exhaustSensors)
+        addedInPhase45.union(addedInPhase5).union(addedInPhase6).union(exhaustSensors).union(petrolSensors)
     }
+
+    /// Benziner-Werte aus V1.1. Zunächst ausgeblendet und nicht in der Live Activity.
+    static let petrolSensors: Set<TelemetryMetric> = [
+        .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount
+    ]
 
     /// Weitere einfache Standard-PIDs aus Phase 6. Sie sind zunächst ausgeblendet und
     /// stehen nicht in der Live Activity, damit deren Datenpaket klein bleibt.
@@ -124,7 +137,7 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     ]
 
     /// Reisen nicht in der Live Activity mit, damit deren Datenpaket klein bleibt.
-    static let notInLiveActivity: Set<TelemetryMetric> = addedInPhase6.union(exhaustSensors)
+    static let notInLiveActivity: Set<TelemetryMetric> = addedInPhase6.union(exhaustSensors).union(petrolSensors)
 
     /// Werte, die für die CarPlay-Kachel wählbar sind.
     static var carPlayCapable: [TelemetryMetric] {
@@ -419,6 +432,38 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
                 alternateScale: MetricScale(0, 1_800, step: 300, minor: 3),
                 smoothingWindow: 2
             )
+        case .lambdaActual1:
+            return MetricSpec(
+                title: "Ist-Lambda Bank 1", shortLabel: "λ 1", symbolName: "aqi.medium",
+                unit: "λ", kind: .plain, fractionDigits: 3,
+                scale: MetricScale(0.5, 1.5, step: 0.25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .lambdaActual2:
+            return MetricSpec(
+                title: "Ist-Lambda Bank 2", shortLabel: "λ 2", symbolName: "aqi.medium",
+                unit: "λ", kind: .plain, fractionDigits: 3,
+                scale: MetricScale(0.5, 1.5, step: 0.25, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .knockRetard:
+            return MetricSpec(
+                title: "Zündrücknahme (Klopfen)", shortLabel: "KLOPF", symbolName: "waveform.path.ecg",
+                unit: "°", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(-15, 15, step: 5, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .misfireCount:
+            return MetricSpec(
+                title: "Zündaussetzer", shortLabel: "AUSS.", symbolName: "exclamationmark.triangle",
+                unit: "", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 100, step: 20, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
         }
     }
 
@@ -517,7 +562,8 @@ extension TelemetryMetric {
         case .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
              .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
             return .exhaust
-        case .voltage, .moduleVoltage, .shortFuelTrim, .longFuelTrim, .commandedLambda, .timingAdvance:
+        case .voltage, .moduleVoltage, .shortFuelTrim, .longFuelTrim, .commandedLambda, .timingAdvance,
+             .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount:
             return .mixtureElectrics
         case .runTime, .fuelLevel, .fuelRate, .demandTorque, .actualTorque:
             return .performance

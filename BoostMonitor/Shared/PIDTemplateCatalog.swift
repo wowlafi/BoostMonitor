@@ -37,8 +37,33 @@ enum VINBrandDetector {
         (["VSS"], Brand(name: "Seat / Cupra", group: .vag)),
         (["WP0", "WP1"], Brand(name: "Porsche", group: .porsche)),
         (["WDB", "WDD", "WDC", "WDF", "W1K", "W1N", "WMX"], Brand(name: "Mercedes-Benz", group: .mercedes)),
-        (["WBA", "WBS", "WBY", "4US", "WMW", "WBX"], Brand(name: "BMW / MINI", group: .bmw))
+        (["WBA", "WBS", "WBY", "4US", "WMW", "WBX"], Brand(name: "BMW / MINI", group: .bmw)),
+        // Ohne eigene Gruppe: Der Name wählt nur die passende OBDb-Datei.
+        (["WF0"], Brand(name: "Ford", group: .unknown)),
+        (["W0L", "W0V", "VXK"], Brand(name: "Opel", group: .unknown)),
+        (["YV1", "YV4"], Brand(name: "Volvo", group: .unknown)),
+        (["KMH", "TMA"], Brand(name: "Hyundai", group: .unknown)),
+        (["KNA", "KNE", "U5Y"], Brand(name: "Kia", group: .unknown))
     ]
+
+    /// Dateinamen der OBDb-Vorlagen (ohne `.json`) zur gewählten Marke.
+    static func templateSlugs(group: VehicleBrandGroup, detected: Brand?) -> [String] {
+        let name = detected?.group == group ? detected?.name : nil
+        switch group {
+        case .vag:
+            switch name {
+            case "Audi": return ["audi"]
+            case "Volkswagen": return ["volkswagen"]
+            case "Škoda": return ["skoda"]
+            case "Seat / Cupra": return ["seat", "cupra"]
+            default: return ["audi", "volkswagen", "skoda", "seat", "cupra"]
+            }
+        case .porsche: return ["porsche"]
+        case .mercedes: return ["mercedes-benz"]
+        case .bmw: return ["bmw", "mini"]
+        case .unknown: return name.map { [$0.lowercased()] } ?? []
+        }
+    }
 
     /// `nil` ohne FIN oder bei unbekanntem Herstellercode.
     static func brand(of vin: String?) -> Brand? {
@@ -74,6 +99,12 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
     var isCommunityUnverified: Bool = false
     /// Herkunft für „Info & Lizenzen“, zum Beispiel "OBDb (CC BY-SA 4.0)".
     var sourceAttribution: String? = nil
+    /// Modelle, für die der Code belegt ist, zum Beispiel ["Q7"]. `nil` = Marken-Fallback.
+    var models: [String]? = nil
+    /// Erweiterte CAN-Adresse für `ATCEA` (BMW).
+    var extendedAddress: String? = nil
+    /// Stelle des High-Bytes eines Werts mit Vorzeichen.
+    var signedByteIndex: Int? = nil
 
     /// PID, deren Bit in der Bitmaske `0160` stehen muss. `nil` = immer ausprobieren.
     var requiredSupportedPID: UInt8? {
@@ -95,6 +126,8 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
         definition.command = command
         definition.canHeader = canHeader
         definition.responseHeader = responseHeader
+        definition.extendedAddress = extendedAddress
+        definition.signedByteIndex = signedByteIndex
         definition.formula = formula
         definition.isAbsolutePressure = isAbsolutePressure
         definition.expectedByteCount = expectedByteCount
@@ -203,23 +236,143 @@ enum PIDTemplateCatalog {
         templates.filter { $0.brandGroups.contains(brand) }
     }
 
-    /// Gleiche Header stehen hintereinander, damit der Adapter selten umschalten muss.
-    /// Vorlagen ohne Header kommen zuerst, innerhalb einer Gruppe bleibt die Reihenfolge.
-    static func groupedByHeader(_ templates: [ExtraPIDTemplate]) -> [ExtraPIDTemplate] {
-        templates.enumerated().sorted { first, second in
-            let a = (first.element.canHeader ?? "", first.element.responseHeader ?? "", first.offset)
-            let b = (second.element.canHeader ?? "", second.element.responseHeader ?? "", second.offset)
-            return a < b
-        }.map(\.element)
+    // MARK: Vorlagen aus dem Bundle (OBDb)
+
+    /// Alle JSON-Dateien aus `Resources/OBDb`, je Dateiname. Fehlerhafte Dateien und
+    /// Einträge werden übersprungen. Wird erst beim ersten Zugriff gelesen.
+    static let bundled: [String: [ExtraPIDTemplate]] = loadBundled()
+
+    private static func loadBundled() -> [String: [ExtraPIDTemplate]] {
+        let urls = Bundle.main.urls(forResourcesWithExtension: "json", subdirectory: "OBDb") ?? []
+        var result: [String: [ExtraPIDTemplate]] = [:]
+        for url in urls {
+            guard let data = try? Data(contentsOf: url),
+                  let file = try? JSONDecoder().decode(OBDbFile.self, from: data) else { continue }
+            let slug = url.deletingPathExtension().lastPathComponent.lowercased()
+            let templates = file.templates.compactMap { $0.value?.template(slug: slug) }
+            if !templates.isEmpty {
+                result[slug] = templates
+            }
+        }
+        return result
+    }
+
+    /// Modelle, für die es in diesen Dateien eigene Vorlagen gibt.
+    static func models(slugs: [String]) -> [String] {
+        Set(slugs.flatMap { bundled[$0] ?? [] }.flatMap { $0.models ?? [] }).sorted()
+    }
+
+    /// Eingebaute Vorlagen und OBDb-Vorlagen der Marke. Ist ein Modell gewählt, stehen dessen
+    /// Vorlagen vor dem Marken-Fallback, andere Modelle bleiben außen vor.
+    static func candidates(for brand: VehicleBrandGroup, slugs: [String], model: String?) -> [ExtraPIDTemplate] {
+        let loaded = slugs.flatMap { bundled[$0] ?? [] }
+        let matching = loaded.filter { template in
+            guard let model, let models = template.models else { return false }
+            return models.contains(model)
+        }
+        let fallback = loaded.filter { $0.models == nil }
+        return matching + templates(for: brand) + fallback
+    }
+
+    /// Modellpassende Vorlagen zuerst. Darin stehen gleiche Header und erweiterte Adressen
+    /// hintereinander, damit der Adapter selten umschalten muss. Vorlagen ohne Header kommen
+    /// zuerst, innerhalb einer Gruppe bleibt die Reihenfolge.
+    static func groupedByHeader(_ templates: [ExtraPIDTemplate], model: String? = nil) -> [ExtraPIDTemplate] {
+        func key(_ offset: Int, _ template: ExtraPIDTemplate) -> (Int, String, String, String, Int) {
+            let isMatch = model.map { template.models?.contains($0) == true } ?? false
+            return (
+                isMatch ? 0 : 1,
+                template.canHeader ?? "",
+                template.responseHeader ?? "",
+                template.extendedAddress ?? "",
+                offset
+            )
+        }
+        return templates.enumerated()
+            .sorted { key($0.offset, $0.element) < key($1.offset, $1.element) }
+            .map(\.element)
     }
 
     /// Alle genannten Quellen für „Info & Lizenzen“.
     static var sourceAttributions: [String] {
-        Set(templates.compactMap(\.sourceAttribution)).sorted()
+        let all = templates + bundled.values.flatMap { $0 }
+        return Set(all.compactMap(\.sourceAttribution)).sorted()
     }
 
     /// Ob es für diese Marke eigene Herstellercodes gibt.
-    static func hasManufacturerCodes(for brand: VehicleBrandGroup) -> Bool {
+    static func hasManufacturerCodes(for brand: VehicleBrandGroup, slugs: [String] = []) -> Bool {
         templates(for: brand).contains { $0.isManufacturerSpecific }
+            || slugs.contains { bundled[$0]?.isEmpty == false }
+    }
+}
+
+// MARK: - Dateiformat der OBDb-Vorlagen
+
+/// Ein Eintrag, der sich nicht lesen lässt, verwirft nicht die ganze Datei.
+private struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: any Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
+private struct OBDbFile: Decodable {
+    let templates: [Lossy<OBDbEntry>]
+}
+
+/// Eine Vorlage, wie `scripts/sync_obdb.py` sie schreibt.
+private struct OBDbEntry: Decodable {
+    let id: String
+    let metric: String
+    let name: String
+    let command: String
+    let formula: String
+    let unit: String
+    let min: Double
+    let max: Double
+    var bytes: Int?
+    var canHeader: String?
+    var responseHeader: String?
+    var extendedAddress: String?
+    var signedByte: Int?
+    var absolutePressure: Bool?
+    var models: [String]?
+    var yearFrom: Int?
+    var yearTo: Int?
+
+    /// `nil` bei unbekanntem Messwert oder einer Abfrage, die nicht gesendet werden darf.
+    func template(slug: String) -> ExtraPIDTemplate? {
+        guard let target = TelemetryMetric(rawValue: metric), target != .gear,
+              min.isFinite, max.isFinite, min < max else { return nil }
+        let title = L10n(
+            "\(L10n.metricTitle(target).de) (\(name))",
+            "\(L10n.metricTitle(target).en) (\(name))"
+        )
+        var years: ClosedRange<Int>?
+        if let yearFrom, let yearTo, yearFrom <= yearTo {
+            years = yearFrom...yearTo
+        }
+        let template = ExtraPIDTemplate(
+            id: "\(slug)-\(id)",
+            brandGroups: [],
+            targetMetric: target,
+            titleKey: title,
+            command: command,
+            canHeader: canHeader,
+            responseHeader: responseHeader,
+            formula: formula,
+            unit: unit,
+            isAbsolutePressure: absolutePressure ?? false,
+            plausibleRange: min...max,
+            expectedByteCount: bytes ?? 1,
+            modelYearRange: years,
+            isCommunityUnverified: true,
+            sourceAttribution: "OBDb (CC BY-SA 4.0)",
+            models: models?.isEmpty == false ? models : nil,
+            extendedAddress: extendedAddress,
+            signedByteIndex: signedByte
+        )
+        return template.makeDefinition().validationError == nil ? template : nil
     }
 }

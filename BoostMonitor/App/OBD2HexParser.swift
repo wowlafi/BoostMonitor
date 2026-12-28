@@ -27,6 +27,16 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
     case engineFuelRate = 0x5E
     case driverDemandTorque = 0x61
     case actualEngineTorque = 0x62
+    // Breitband-Lambdasonden, Bytes A und B = Äquivalenzverhältnis. 0x24…0x2B liefern dazu
+    // die Spannung, 0x34…0x3B den Strom. Bank 1 Sonde 1 ist immer 0x24 bzw. 0x34.
+    case lambdaBank1Voltage = 0x24
+    case lambdaBank1Current = 0x34
+    // Bank 2 Sonde 1 in der Zählweise mit zwei Bänken (Bitmaske `0113`).
+    case lambdaBank2Voltage = 0x28
+    case lambdaBank2Current = 0x38
+    // Bank 2 Sonde 1 in der Zählweise mit vier Bänken (Bitmaske `011D`).
+    case lambdaBank2FourBankVoltage = 0x26
+    case lambdaBank2FourBankCurrent = 0x36
 
     /// Befehl für den Adapter, zum Beispiel "010B".
     var request: String {
@@ -44,6 +54,9 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
              .shortTermFuelTrim, .longTermFuelTrim, .fuelTankLevel,
              .driverDemandTorque, .actualEngineTorque:
             return 1
+        case .lambdaBank1Voltage, .lambdaBank1Current, .lambdaBank2Voltage, .lambdaBank2Current,
+             .lambdaBank2FourBankVoltage, .lambdaBank2FourBankCurrent:
+            return 4
         }
     }
 
@@ -98,6 +111,11 @@ enum StandardPID: UInt8, CaseIterable, Sendable {
             return raw >= 65_535 ? nil : raw / 20
         case .driverDemandTorque, .actualEngineTorque:
             return a - 125
+        case .lambdaBank1Voltage, .lambdaBank1Current, .lambdaBank2Voltage, .lambdaBank2Current,
+             .lambdaBank2FourBankVoltage, .lambdaBank2FourBankCurrent:
+            // 0x0000 und 0xFFFF melden Steuergeräte ohne gültigen Messwert.
+            let raw = a * 256 + Double(bytes[1])
+            return raw <= 0 || raw >= 65_535 ? nil : raw / 32_768
         }
     }
 }
@@ -276,6 +294,8 @@ enum OBD2HexParser {
         if message.hasPrefix("7") { headerLengths.append(5) }
         if message.hasPrefix("18DA") { headerLengths.append(10) }
         if message.hasPrefix("48") || message.hasPrefix("8") { headerLengths.append(6) }
+        // Erweiterte CAN-Adressierung (BMW): Manche Adapter lassen die Testeradresse F1 stehen.
+        if message.hasPrefix("F1") { headerLengths.append(2) }
 
         for length in headerLengths {
             let body = message.dropFirst(length)
