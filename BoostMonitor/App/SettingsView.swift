@@ -63,6 +63,7 @@ private enum Keywords {
     static let extras = "warmfahr anzeige peak werte anzeigen warm-up show values"
     static let units = "einheiten druck temperatur bar psi celsius fahrenheit units pressure temperature"
     static let order = "reihenfolge sortieren werte order sort values"
+    static let extraScan = "nach extras suchen scanner sensoren öltemperatur ladedruck search extras sensors boost oil"
 
     static let carPlay = "carplay kachel anordnung werte platz tile arrangement values slot"
 
@@ -87,7 +88,7 @@ private enum Keywords {
         case .connection: rows = [scan, ambient, sensors, adapterDiagnostics]
         case .vehicle: rows = [profiles, gear]
         case .design: rows = [preview, color, font, style, peakHold]
-        case .layout: rows = [dashboard, shiftLight, extras, units, order]
+        case .layout: rows = [dashboard, shiftLight, extras, units, order, extraScan]
         case .carPlay: rows = [carPlay]
         case .alerts: rows = [thresholds, sound]
         case .recording: rows = [diagnostics, recording, dialect]
@@ -116,6 +117,7 @@ struct SettingsView: View {
     @State private var isMoreSensorsOpen = false
     @State private var newProfile: VehicleProfile?
     @State private var isConfirmingReset = false
+    @State private var isShowingExtraScan = false
 
     private var accent: Color { manager.config.accentColor }
 
@@ -153,6 +155,9 @@ struct SettingsView: View {
         }
         .sheet(item: $newProfile) { draft in
             NewVehicleSheet(profile: draft)
+        }
+        .sheet(isPresented: $isShowingExtraScan) {
+            ExtraSensorScanView()
         }
         // Beim nächsten Öffnen ist wieder alles eingeklappt.
         .onDisappear {
@@ -304,7 +309,7 @@ struct SettingsView: View {
             return "\(config.accentTheme.title) · \(config.fontStyle.title)"
         case .layout:
             return tr(.activeAvailable(
-                config.visibleMetrics.count,
+                manager.cockpitConfig.visibleMetrics.count,
                 TelemetryMetric.allCases.filter { manager.isListedSensor($0) }.count
             ))
         case .carPlay:
@@ -701,21 +706,21 @@ struct SettingsView: View {
             .pickerStyle(.menu)
             if manager.config.layout == .classic || manager.config.layout == .singleFocus {
                 Picker(tr(.slot(1)), selection: Binding(
-                    get: { manager.config.slot1 },
-                    set: { manager.config.setSlot1($0) }
+                    get: { manager.cockpitConfig.slot1 },
+                    set: { manager.setSlot(1, to: $0) }
                 )) {
-                    ForEach(manager.config.visibleMetrics) { metric in
+                    ForEach(manager.cockpitConfig.visibleMetrics) { metric in
                         Text(metric.title).tag(metric)
                     }
                 }
                 .pickerStyle(.menu)
             }
-            if manager.config.layout == .classic, let second = manager.config.slot2 {
+            if manager.config.layout == .classic, let second = manager.cockpitConfig.slot2 {
                 Picker(tr(.slot(2)), selection: Binding(
                     get: { second },
-                    set: { manager.config.setSlot2($0) }
+                    set: { manager.setSlot(2, to: $0) }
                 )) {
-                    ForEach(manager.config.visibleMetrics) { metric in
+                    ForEach(manager.cockpitConfig.visibleMetrics) { metric in
                         Text(metric.title).tag(metric)
                     }
                 }
@@ -767,13 +772,20 @@ struct SettingsView: View {
             }
             .pickerStyle(.menu)
         }
+        if show(.layout, Keywords.extraScan) {
+            Button {
+                isShowingExtraScan = true
+            } label: {
+                Label(tr(.searchExtras), systemImage: "sparkle.magnifyingglass")
+            }
+        }
         ForEach(MetricGroup.allCases) { group in
             metricGroup(group)
         }
         moreSensors
         if show(.layout, Keywords.order) {
             DisclosureGroup(tr(.orderOfValues), isExpanded: $isOrderOpen) {
-                ForEach(manager.config.visibleMetrics) { metric in
+                ForEach(manager.cockpitConfig.visibleMetrics) { metric in
                     orderRow(metric)
                 }
             }
@@ -811,7 +823,7 @@ struct SettingsView: View {
                 HStack {
                     Text(group.title)
                     Spacer()
-                    Text("\(all.filter { manager.config.isVisible($0) }.count) / \(all.count)")
+                    Text("\(all.filter { manager.cockpitConfig.isVisible($0) }.count) / \(all.count)")
                         .dashFont(12)
                         .monospacedDigit()
                         .foregroundStyle(Theme.Colors.textSecondary)
@@ -837,8 +849,8 @@ struct SettingsView: View {
             )) {
                 ForEach(metrics) { metric in
                     Toggle(isOn: Binding(
-                        get: { manager.config.isVisible(metric) },
-                        set: { manager.config.setVisible($0, for: metric) }
+                        get: { manager.cockpitConfig.isVisible(metric) },
+                        set: { manager.setMetric(metric, visible: $0) }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Label(metric.title, systemImage: metric.symbolName)
@@ -851,26 +863,37 @@ struct SettingsView: View {
                     }
                 }
             } label: {
-                Text(tr(.moreSensors))
-                    .foregroundStyle(Theme.Colors.textSecondary)
+                HStack(spacing: 8) {
+                    Text(tr(.moreSensors))
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        isShowingExtraScan = true
+                    } label: {
+                        Image(systemName: "sparkle.magnifyingglass")
+                            .frame(width: 34, height: 30)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(tr(.searchExtras))
+                }
             }
         }
     }
 
     private func metricRow(_ metric: TelemetryMetric) -> some View {
         Toggle(isOn: Binding(
-            get: { manager.config.isVisible(metric) },
-            set: { manager.config.setVisible($0, for: metric) }
+            get: { manager.cockpitConfig.isVisible(metric) },
+            set: { manager.setMetric(metric, visible: $0) }
         )) {
             Label(metric.title, systemImage: metric.symbolName)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
         }
-        .disabled(manager.config.visibleMetrics == [metric])
+        .disabled(manager.cockpitConfig.visibleMetrics == [metric])
     }
 
     private func orderRow(_ metric: TelemetryMetric) -> some View {
-        let visible = manager.config.visibleMetrics
+        let visible = manager.cockpitConfig.visibleMetrics
 
         return HStack(spacing: 12) {
             Text(metric.title)
@@ -878,7 +901,7 @@ struct SettingsView: View {
                 .minimumScaleFactor(0.6)
             Spacer()
             Button {
-                manager.config.moveVisible(metric, by: -1)
+                manager.moveInCockpit(metric, by: -1)
             } label: {
                 Image(systemName: "chevron.up")
                     .frame(width: 30, height: 30)
@@ -888,7 +911,7 @@ struct SettingsView: View {
             .accessibilityLabel(tr(.moveUp(metric.title)))
 
             Button {
-                manager.config.moveVisible(metric, by: 1)
+                manager.moveInCockpit(metric, by: 1)
             } label: {
                 Image(systemName: "chevron.down")
                     .frame(width: 30, height: 30)

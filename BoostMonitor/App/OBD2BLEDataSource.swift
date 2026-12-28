@@ -322,6 +322,15 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private var speedSample: SpeedSample?
     private var lastPriorityOther = 0.0
 
+    // Extra-Suche: hält die Live-Schleife an, solange sie läuft.
+    private var scanStart: CheckedContinuation<Bool, Never>?
+    private var scanProbe: CheckedContinuation<[[UInt8]]?, Never>?
+    private var isScanHolding = false
+    private var isScanEnding = false
+    /// Eine Anfrage läuft noch, dann wartet das Ende der Suche auf sie.
+    private var isScanProbing = false
+    private var isScanEndPending = false
+
     // Diagnose
     private var diagnosticsCompletion: ((Result<DiagnosticOutcome, DiagnosticsError>) -> Void)?
     private var isClearRequested = false
@@ -463,6 +472,143 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
             completion()
         }
+    }
+
+    // MARK: Extra-Suche
+
+    /// Hält das Live-Polling an. Liefert `false` ohne Fahrzeug oder bei laufender Suche.
+    /// Nach `true` muss immer `endExtraScan()` folgen.
+    func beginExtraScan() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.state.phase == .live, self.scanStart == nil,
+                      !self.isScanHolding || self.isScanEnding else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                // Die Live-Schleife übergibt zwischen zwei Durchläufen.
+                self.scanStart = continuation
+            }
+        }
+    }
+
+    /// Sendet genau eine lesende Anfrage. `nil` bei `NO DATA`, Fehler, `7F` oder Zeitüberschreitung.
+    /// Ein umgeschalteter Header wird vor der Rückgabe wieder zurückgesetzt.
+    func probeExtra(command: String, canHeader: String?, responseHeader: String?) async -> [[UInt8]]? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.isScanHolding, !self.isScanEnding, !self.isScanProbing,
+                      CustomPIDDefinition.readModes.contains(String(command.prefix(2))) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                self.scanProbe = continuation
+                self.isScanProbing = true
+                self.runProbe(command: command, canHeader: canHeader, responseHeader: responseHeader)
+            }
+        }
+    }
+
+    /// Setzt `ATSH`/`ATCRA` zurück und startet das Live-Polling wieder. Mehrfach aufrufbar.
+    func endExtraScan() {
+        queue.async {
+            guard self.isScanHolding, !self.isScanEnding else { return }
+            self.isScanEnding = true
+            if self.isScanProbing {
+                self.isScanEndPending = true
+            } else {
+                self.finishExtraScan()
+            }
+        }
+    }
+
+    /// Ob 11-Bit-Header wie 7E0 auf diesem Bus gültig sind.
+    func supportsElevenBitHeaders() async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.protocolNumber == 6 || self.protocolNumber == 8)
+            }
+        }
+    }
+
+    private func runProbe(command: String, canHeader: String?, responseHeader: String?) {
+        func done(_ payloads: [[UInt8]]?) {
+            let continuation = scanProbe
+            scanProbe = nil
+            isScanProbing = false
+            continuation?.resume(returning: payloads)
+            if isScanEndPending {
+                isScanEndPending = false
+                finishExtraScan()
+            }
+        }
+        func request(then: @escaping ([[UInt8]]?) -> Void) {
+            sendRequest(command, timeout: 1) { response in
+                switch response {
+                case .data(let payloads): then(payloads)
+                // Nach einer Zeitüberschreitung kurz warten, damit nichts Verspätetes stört.
+                case nil: self.schedule(after: 0.3) { then(nil) }
+                default: then(nil)
+                }
+            }
+        }
+
+        guard let canHeader else {
+            request(then: done)
+            return
+        }
+        guard protocolNumber == 6 || protocolNumber == 8 else {
+            done(nil)
+            return
+        }
+        func restore(_ payloads: [[UInt8]]?) {
+            restoreStandardHeader { done(payloads) }
+        }
+        sendExpectingOK("ATSH" + canHeader) { accepted in
+            guard accepted else {
+                restore(nil)
+                return
+            }
+            guard let responseHeader else {
+                request(then: restore)
+                return
+            }
+            self.sendExpectingOK("ATCRA" + responseHeader) { accepted in
+                guard accepted else {
+                    restore(nil)
+                    return
+                }
+                request(then: restore)
+            }
+        }
+    }
+
+    private func finishExtraScan() {
+        let resume = {
+            self.isScanHolding = false
+            self.isScanEnding = false
+            self.runCycle()
+        }
+        if (6...9).contains(protocolNumber) {
+            restoreStandardHeader(completion: resume)
+        } else {
+            resume()
+        }
+    }
+
+    /// Verbindung weg oder Zündung aus: wartende Aufrufe freigeben. Der Adapter wird
+    /// bei der Neueinrichtung ohnehin zurückgesetzt.
+    private func abortExtraScan() {
+        let start = scanStart
+        let probe = scanProbe
+        scanStart = nil
+        scanProbe = nil
+        isScanHolding = false
+        isScanEnding = false
+        isScanProbing = false
+        isScanEndPending = false
+        start?.resume(returning: false)
+        probe?.resume(returning: nil)
     }
 
     // MARK: Diagnose
@@ -772,6 +918,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         responseTimes = []
         speedSample = nil
         headersMayBeActive = false
+        abortExtraScan()
         finishDiagnostics(.failure(.interrupted))
     }
 
@@ -1347,6 +1494,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
 
     private func waitForVehicle() {
         setPhase(.waitingForVehicle)
+        abortExtraScan()
         finishDiagnostics(.failure(.interrupted))
         values = [:]
         updateState { $0.isBoostAtSensorLimit = false }
@@ -1420,6 +1568,13 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 self.finishDiagnostics(.success(outcome))
                 self.schedule(after: 0.05) { self.runCycle() }
             }
+            return
+        }
+        if let start = scanStart {
+            // Keine nächste Runde: `finishExtraScan()` startet die Schleife wieder.
+            scanStart = nil
+            isScanHolding = true
+            start.resume(returning: true)
             return
         }
         if isProtocolRequested {

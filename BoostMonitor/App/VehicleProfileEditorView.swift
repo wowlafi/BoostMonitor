@@ -423,8 +423,13 @@ struct VehicleProfileEditorView: View {
                 DisclosureGroup(tr(.moreSensors), isExpanded: $isMoreSensorsOpen) {
                     ForEach(otherMetrics) { metric in
                         Toggle(isOn: Binding(
-                            get: { layoutConfig.isVisible(metric) },
-                            set: { isOn in changeLayout { $0.setVisible(isOn, for: metric) } }
+                            get: { isShown(metric) },
+                            set: { isOn in
+                                changeLayout {
+                                    $0.setVisible(isOn, for: metric)
+                                    if isOn { $0.pin(metric) }
+                                }
+                            }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(metric.title)
@@ -453,8 +458,18 @@ struct VehicleProfileEditorView: View {
         )
     }
 
+    /// Eingeschaltet und beim verbundenen Auto auch wirklich im Cockpit zu sehen.
+    private func isShown(_ metric: TelemetryMetric) -> Bool {
+        guard layoutConfig.isVisible(metric) else { return false }
+        if layoutConfig.pinnedMetrics.contains(metric) || sensorState(metric) == .available { return true }
+        let isConnectedCar = isNew
+            ? draft.linkedVIN != nil && draft.linkedVIN == manager.adapterState.vin
+            : draft.id == manager.profileStore.activeID
+        return !isConnectedCar || manager.supportedMetrics == nil
+    }
+
     private var listedMetrics: [TelemetryMetric] {
-        layoutConfig.metricOrder.filter { layoutConfig.isVisible($0) || sensorState($0) == .available }
+        layoutConfig.metricOrder.filter { isShown($0) || sensorState($0) == .available }
     }
 
     private var otherMetrics: [TelemetryMetric] {

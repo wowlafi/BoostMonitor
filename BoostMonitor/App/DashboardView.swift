@@ -9,6 +9,8 @@ struct DashboardView: View {
     @State private var isShowingDimmer = false
     @State private var isShowingAdapterSheet = false
     @State private var isShowingProfiles = false
+    @State private var isShowingExtraScan = false
+    @State private var isLimitHintDismissed = false
     @State private var isLockRequested = false
     @State private var isLandscape = false
 
@@ -58,6 +60,9 @@ struct DashboardView: View {
         }
         .sheet(isPresented: $isShowingProfiles) {
             ProfileSwitcherSheet()
+        }
+        .sheet(isPresented: $isShowingExtraScan) {
+            ExtraSensorScanView()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { manager.logger.flush() }
@@ -300,7 +305,8 @@ struct DashboardView: View {
         .opacity(isLocked ? 0.45 : 1)
     }
 
-    private var config: DashboardConfig { manager.config }
+    /// Ohne Werte, die das verbundene Auto nicht liefert.
+    private var config: DashboardConfig { manager.cockpitConfig }
     private var settings: DisplaySettings { manager.displaySettings }
     private var accent: Color { manager.config.accentColor }
 
@@ -634,12 +640,8 @@ struct DashboardView: View {
                 .background(manager.warningColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
-        if manager.dataSourceMode == .obd2, manager.liveData != nil,
-           manager.adapterState.isBoostAtSensorLimit {
-            Label(tr(.sensorLimit), systemImage: "gauge.with.needle")
-                .dashFont(13)
-                .foregroundStyle(Theme.Colors.statusCaution)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        if showsLimitHint {
+            limitHint
         }
         if let errorMessage = manager.errorMessage {
             Button {
@@ -658,6 +660,44 @@ struct DashboardView: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    /// Bleibt nach dem ersten Anschlag stehen, damit man ihn auch nach dem Gasgeben
+    /// antippen kann. Mit eigener Ladedruck-PID ist er überflüssig.
+    private var showsLimitHint: Bool {
+        manager.dataSourceMode == .obd2 && manager.liveData != nil && !isLimitHintDismissed
+            && manager.adapterState.hasReachedSensorLimit
+            && !manager.profile.activeCustomPIDs.contains { $0.targetMetric == .boost }
+    }
+
+    private var limitHint: some View {
+        let limit = BoostReading.sensorLimit / 100 - 1.013
+
+        return HStack(spacing: 8) {
+            Text(tr(.standardLimitReached(settings.formatted(limit, for: .boost))))
+                .dashFont(13)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            Button(tr(.searchExtras)) {
+                isShowingExtraScan = true
+            }
+            .dashFont(13, .value)
+            .buttonStyle(.bordered)
+            .tint(accent)
+            Button {
+                isLimitHintDismissed = true
+            } label: {
+                Image(systemName: "xmark")
+                    .foregroundStyle(Theme.Colors.textSecondary)
+                    .frame(width: 26, height: 30)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tr(.hideMessage))
+        }
+        .disabled(isLocked)
+        .opacity(isLocked ? 0.45 : 1)
     }
 
     /// Alle kritischen Größen: aus den Warnregeln und vom Ton-Alarm.

@@ -494,6 +494,8 @@ struct MetricLayout: Codable, Hashable, Sendable {
     var secondaryMetric: TelemetryMetric
     var chartMetrics: Set<TelemetryMetric>
     var carPlayMetrics: [TelemetryMetric]
+    /// Ausdrücklich eingeblendet, obwohl das Auto den Wert nicht meldet.
+    var pinnedMetrics: Set<TelemetryMetric> = []
 
     /// Layout, das genau `visible` in dieser Reihenfolge zeigt.
     init(visible: [TelemetryMetric], carPlay: [TelemetryMetric]) {
@@ -508,6 +510,7 @@ struct MetricLayout: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case metricOrder, hiddenMetrics, primaryMetric, secondaryMetric, chartMetrics, carPlayMetrics
+        case pinnedMetrics
     }
 
     init(from decoder: any Decoder) throws {
@@ -529,6 +532,7 @@ struct MetricLayout: Codable, Hashable, Sendable {
         secondaryMetric = (try? container.decode(TelemetryMetric.self, forKey: .secondaryMetric)) ?? .rpm
         chartMetrics = Set(read(.chartMetrics))
         carPlayMetrics = DashboardConfig.normalizedCarPlayMetrics(read(.carPlayMetrics))
+        pinnedMetrics = Set(read(.pinnedMetrics))
     }
 }
 
@@ -563,6 +567,8 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     private(set) var primaryMetric: TelemetryMetric = .boost
     private(set) var secondaryMetric: TelemetryMetric = .oilPressure
     private(set) var chartMetrics: Set<TelemetryMetric> = [.boost, .oilTemp]
+    /// Ausdrücklich eingeblendet, obwohl das Auto den Wert nicht meldet.
+    private(set) var pinnedMetrics: Set<TelemetryMetric> = []
 
     // Extras
     var showShiftLight = true
@@ -593,6 +599,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
             result.primaryMetric = primaryMetric
             result.secondaryMetric = secondaryMetric
             result.chartMetrics = chartMetrics
+            result.pinnedMetrics = pinnedMetrics
             return result
         }
         set {
@@ -602,6 +609,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
             secondaryMetric = newValue.secondaryMetric
             chartMetrics = newValue.chartMetrics
             carPlayMetrics = newValue.carPlayMetrics
+            pinnedMetrics = newValue.pinnedMetrics
         }
     }
 
@@ -676,7 +684,49 @@ struct DashboardConfig: Codable, Hashable, Sendable {
             hiddenMetrics.remove(metric)
         } else if visibleMetrics.count > 1 {
             hiddenMetrics.insert(metric)
+            pinnedMetrics.remove(metric)
         }
+    }
+
+    /// Merkt, dass ein nicht gemeldeter Wert trotzdem angezeigt werden soll.
+    mutating func pin(_ metric: TelemetryMetric) {
+        pinnedMetrics.insert(metric)
+    }
+
+    // MARK: Ansicht für das verbundene Auto
+
+    /// Blendet nur für die Anzeige Werte aus, die das Auto nicht liefert. Gespeichert
+    /// wird diese Ansicht nie, das Layout des Nutzers bleibt also vollständig erhalten.
+    /// `unavailable` sind alle Werte ohne Standard-Meldung und ohne Sonder-PID.
+    func omittingUnavailable(_ unavailable: Set<TelemetryMetric>) -> DashboardConfig {
+        let dead = unavailable.subtracting(pinnedMetrics)
+        var result = self
+        // Bliebe gar nichts übrig, ist eine leere Karte besser als ein leeres Cockpit.
+        if visibleMetrics.contains(where: { !dead.contains($0) }) {
+            result.hiddenMetrics.formUnion(dead)
+        }
+        // Die Kachel braucht mindestens zwei Werte, sonst bleibt sie unverändert.
+        var tile = carPlayMetrics.filter { !dead.contains($0) }
+        for metric in result.visibleMetrics
+        where tile.count < Self.carPlayMetricLimits.lowerBound && !tile.contains(metric)
+            && !dead.contains(metric) && !TelemetryMetric.addedInPhase6.contains(metric) {
+            tile.append(metric)
+        }
+        if tile.count >= Self.carPlayMetricLimits.lowerBound {
+            result.carPlayMetrics = tile
+        }
+        return result
+    }
+
+    /// Übernimmt die Instrumenten-Wahl aus einer gefilterten Ansicht.
+    mutating func adoptSlots(from view: DashboardConfig) {
+        primaryMetric = view.primaryMetric
+        secondaryMetric = view.secondaryMetric
+    }
+
+    /// Übernimmt die Diagramm-Auswahl aus einer gefilterten Ansicht.
+    mutating func adoptChartMetrics(from view: DashboardConfig) {
+        chartMetrics = view.chartMetrics
     }
 
     /// Verschiebt einen Wert um `offset` Plätze (-1 = nach oben, 1 = nach unten).
@@ -797,7 +847,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         case accentTheme, fontStyle, fontWeight, textScale, cardStyle, gaugeStyle
         case layout, metricOrder, hiddenMetrics, primaryMetric, secondaryMetric, chartMetrics
         case showShiftLight, shiftLightSource, shiftPointRPM, showWarmUpBadge, showPeaks
-        case carPlayLayout, carPlayMetrics
+        case carPlayLayout, carPlayMetrics, pinnedMetrics
         case customAccentHex, savedCustomColors, peakHold, nightDimLevel, appLanguage
     }
 
@@ -866,5 +916,6 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         if let stored = readMetrics(.carPlayMetrics) {
             carPlayMetrics = Self.normalizedCarPlayMetrics(stored)
         }
+        pinnedMetrics = Set(readMetrics(.pinnedMetrics) ?? [])
     }
 }

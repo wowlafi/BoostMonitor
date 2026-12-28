@@ -8,7 +8,7 @@ struct ChartsView: View {
     private var window: Double { Double(windowSeconds) }
 
     var body: some View {
-        let config = manager.config
+        let config = manager.cockpitConfig
         let samples = manager.history.samples
 
         NavigationStack {
@@ -35,16 +35,16 @@ struct ChartsView: View {
 
     /// Antippbare Marken, welche der aktiven Werte gezeichnet werden.
     private var metricSelector: some View {
-        let selected = manager.config.visibleChartMetrics
+        let selected = manager.cockpitConfig.visibleChartMetrics
         let accent = manager.config.accentColor
         let onAccent = manager.config.onAccentColor
 
         return ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(manager.config.visibleMetrics) { metric in
+                ForEach(manager.cockpitConfig.visibleMetrics) { metric in
                     let isOn = selected.contains(metric)
                     Button {
-                        manager.config.toggleChartMetric(metric)
+                        manager.toggleChartMetric(metric)
                     } label: {
                         Label(metric.title, systemImage: metric.symbolName)
                             .dashFont(13)

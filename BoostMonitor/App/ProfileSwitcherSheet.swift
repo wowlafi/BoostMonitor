@@ -7,6 +7,7 @@ struct ProfileSwitcherSheet: View {
     @Environment(TelemetryManager.self) private var manager
     @Environment(\.dismiss) private var dismiss
     @State private var newProfile: VehicleProfile?
+    @State private var isShowingExtraScan = false
 
     private var accent: Color { manager.config.accentColor }
 
@@ -35,6 +36,11 @@ struct ProfileSwitcherSheet: View {
 
                 Section {
                     Button {
+                        isShowingExtraScan = true
+                    } label: {
+                        Label(tr(.searchExtras), systemImage: "sparkle.magnifyingglass")
+                    }
+                    Button {
                         newProfile = VehicleProfile(name: "")
                     } label: {
                         Label(tr(.newVehicle), systemImage: "plus.circle.fill")
@@ -62,6 +68,9 @@ struct ProfileSwitcherSheet: View {
         .presentationDetents([.medium, .large])
         .sheet(item: $newProfile) { draft in
             NewVehicleSheet(profile: draft) { dismiss() }
+        }
+        .sheet(isPresented: $isShowingExtraScan) {
+            ExtraSensorScanView()
         }
     }
 
@@ -118,6 +127,7 @@ struct NewVehicleSheet: View {
 struct UnknownVehicleCard: View {
     @Environment(TelemetryManager.self) private var manager
     @State private var newProfile: VehicleProfile?
+    @State private var isShowingExtraScan = false
 
     let vin: String
 
@@ -176,12 +186,21 @@ struct UnknownVehicleCard: View {
                     .buttonStyle(.plain)
                 }
             }
+            Button {
+                isShowingExtraScan = true
+            } label: {
+                action(tr(.searchExtras), foreground: Theme.Colors.textPrimary, background: Theme.Colors.card)
+            }
+            .buttonStyle(.plain)
         }
         .foregroundStyle(Theme.Colors.textPrimary)
         .padding(12)
         .cardSurface(manager.config.cardStyle, cornerRadius: 12)
         .sheet(item: $newProfile) { draft in
             NewVehicleSheet(profile: draft)
+        }
+        .sheet(isPresented: $isShowingExtraScan) {
+            ExtraSensorScanView()
         }
     }
 
