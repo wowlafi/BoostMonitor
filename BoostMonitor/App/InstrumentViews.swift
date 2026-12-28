@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Anzeigedaten
 
 /// Farbiger Warnbereich auf einer Skala, in der angezeigten Einheit.
-struct GaugeZone: Sendable {
+struct GaugeZone: Equatable, Sendable {
     let from: Double
     let to: Double
     let color: Color
@@ -25,6 +25,8 @@ struct MetricReading {
     let zones: [GaugeZone]
     let isWarned: Bool
     let warningColor: Color
+    /// Dauer der linearen Bewegung zum neuen Wert in Sekunden.
+    var glide = 0.1
 
     var valueColor: Color {
         if value == nil { return Theme.Colors.textInactive }
@@ -89,7 +91,8 @@ extension TelemetryManager {
             scale: scale,
             zones: zones(for: metric, scale: scale),
             isWarned: warning.level != .normal && warning.message.hasPrefix(metric.title),
-            warningColor: warningColor
+            warningColor: warningColor,
+            glide: glideDuration
         )
     }
 
@@ -235,15 +238,22 @@ private struct AnalogGauge: View {
                     accent: accent,
                     typography: typography
                 )
+                .equatable()
 
                 if showPeak, let peak = reading.peak {
                     PeakMarker(fraction: scale.fraction(peak))
                         .fill(Theme.Colors.statusCaution)
+                        .animation(.linear(duration: reading.glide), value: peak)
                 }
 
-                GaugeNeedle(fraction: scale.fraction(reading.value ?? scale.minimum))
-                    .fill(accent)
-                    .shadow(color: accent.opacity(0.8), radius: 4)
+                // Leuchtsaum als breite, blasse Kontur statt eines teuren Schattens.
+                ZStack {
+                    GaugeNeedle(fraction: scale.fraction(reading.value ?? scale.minimum))
+                        .stroke(accent.opacity(0.3), style: StrokeStyle(lineWidth: 5, lineJoin: .round))
+                    GaugeNeedle(fraction: scale.fraction(reading.value ?? scale.minimum))
+                        .fill(accent)
+                }
+                .animation(.linear(duration: reading.glide), value: reading.value)
 
                 Circle()
                     .fill(Theme.Colors.card)
@@ -294,12 +304,17 @@ private struct AnalogGauge: View {
 }
 
 /// Unbewegliches Zifferblatt: Ring, Warnbögen, Teilstriche und Zahlen.
-private struct GaugeDial: View {
+private struct GaugeDial: View, Equatable {
     let scale: MetricScale
     let labelDivisor: Double
     let zones: [GaugeZone]
     let accent: Color
     let typography: Typography
+
+    nonisolated static func == (lhs: GaugeDial, rhs: GaugeDial) -> Bool {
+        lhs.scale == rhs.scale && lhs.labelDivisor == rhs.labelDivisor && lhs.zones == rhs.zones
+            && lhs.accent == rhs.accent && lhs.typography == rhs.typography
+    }
 
     var body: some View {
         Canvas { context, size in
@@ -462,14 +477,19 @@ private struct DigitalArcGauge: View {
                     .stroke(Theme.rgb(0x222227), style: line)
 
                 if let value = reading.value {
-                    ArcShape(fraction: scale.fraction(value))
-                        .stroke(color, style: line)
-                        .shadow(color: color.opacity(0.75), radius: 7)
+                    ZStack {
+                        ArcShape(fraction: scale.fraction(value))
+                            .stroke(color.opacity(0.22), style: StrokeStyle(lineWidth: size * 0.13, lineCap: .round))
+                        ArcShape(fraction: scale.fraction(value))
+                            .stroke(color, style: line)
+                    }
+                    .animation(.linear(duration: reading.glide), value: value)
                 }
 
                 if showPeak, let peak = reading.peak {
                     PeakMarker(fraction: scale.fraction(peak))
                         .fill(Theme.Colors.statusCaution)
+                        .animation(.linear(duration: reading.glide), value: peak)
                 }
 
                 VStack(spacing: size * 0.01) {
@@ -537,7 +557,8 @@ private struct BarInstrument: View {
             LevelBar(
                 fraction: reading.value.map { reading.scale.fraction($0) } ?? 0,
                 peakFraction: showPeak ? reading.peak.map { reading.scale.fraction($0) } : nil,
-                color: reading.indicatorColor(fallback: accent)
+                color: reading.indicatorColor(fallback: accent),
+                glide: reading.glide
             )
             .frame(height: 12)
 
@@ -560,6 +581,7 @@ private struct LevelBar: View {
     let fraction: Double
     let peakFraction: Double?
     let color: Color
+    let glide: Double
 
     var body: some View {
         GeometryReader { proxy in
@@ -569,6 +591,7 @@ private struct LevelBar: View {
                 Capsule()
                     .fill(color)
                     .frame(width: proxy.size.width * fraction)
+                    .animation(.linear(duration: glide), value: fraction)
                 if let peakFraction {
                     Rectangle()
                         .fill(Theme.Colors.statusCaution)

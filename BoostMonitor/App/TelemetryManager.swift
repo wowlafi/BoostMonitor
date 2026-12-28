@@ -378,7 +378,18 @@ final class TelemetryManager {
     /// FIN des verbundenen Autos, die zu keinem Profil gehört und noch offen ist.
     private(set) var detectedVIN: String?
     /// Bluetooth-Suche, Verbindung und erkannte Sensoren des OBD2-Adapters.
-    private(set) var adapterState = OBD2BLEDataSource.initialState()
+    private(set) var adapterState = OBD2BLEDataSource.initialState() {
+        didSet {
+            guard adapterState.sensors != oldValue.sensors else { return }
+            refreshVehicleView()
+        }
+    }
+    /// Vom verbundenen Auto gemeldete Werte, `nil` ohne Erkennung (auch in der
+    /// Simulation). Zwischengespeichert, siehe `refreshVehicleView()`.
+    private(set) var supportedMetrics: Set<TelemetryMetric>?
+    /// Design und Layout, wie Cockpit, Verlauf und Kachel sie zeigen: ohne Werte, die
+    /// das Auto nicht liefert. Zwischengespeichert, siehe `refreshVehicleView()`.
+    private(set) var cockpitConfig = DashboardConfig()
 
     /// Einheiten. Änderungen werden gespeichert und sofort an die
     /// Live Activity übertragen.
@@ -470,7 +481,24 @@ final class TelemetryManager {
         }
     }
 
+    /// Berechnet die gefilterten Listen neu. Nötig nur bei geänderter Einstellung,
+    /// Profilwechsel oder neuer Unterstützungsliste, nie je Messwert.
+    private func refreshVehicleView() {
+        let sensors = adapterState.sensors
+        let supported: Set<TelemetryMetric>? = sensors.isEmpty
+            ? nil
+            : Set(sensors.filter(\.isSupported).compactMap(\.metric))
+        if supported != supportedMetrics {
+            supportedMetrics = supported
+        }
+        let filtered = config.omittingUnavailable(unavailableMetrics)
+        if filtered != cockpitConfig {
+            cockpitConfig = filtered
+        }
+    }
+
     private func configurationDidChange(from oldValue: DashboardConfig) {
+        refreshVehicleView()
         let current = config
         if current.appLanguage != oldValue.appLanguage {
             languageDidChange()
@@ -514,16 +542,35 @@ final class TelemetryManager {
         let now = ContinuousClock.now
         let interval = isInBackground ? Self.backgroundUIInterval : Self.uiInterval
         if force || lastPublish.map({ now - $0 >= interval }) ?? true {
+            if !force, let lastPublish {
+                updateGlideDuration(now - lastPublish)
+            }
             lastPublish = now
             current = latest
             if peaks != peakBuffer { peaks = peakBuffer }
         }
-        // Die Diagramme sind im Hintergrund nie sichtbar.
-        guard !isInBackground else { return }
+        // Die Diagramme werden nur versorgt, solange man sie sieht.
+        guard !isInBackground, isChartsScreenVisible else { return }
         if force || lastHistoryPublish.map({ now - $0 >= Self.historyInterval }) ?? true {
             lastHistoryPublish = now
             history = historyBuffer
         }
+    }
+
+    /// Die Animation der Zeiger dauert so lange wie der Abstand zweier Messwerte.
+    private func updateGlideDuration(_ elapsed: Duration) {
+        let parts = elapsed.components
+        let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+        let clamped = min(max(seconds, 0.08), 0.25)
+        glideDuration = glideDuration * 0.7 + clamped * 0.3
+    }
+
+    /// Der Verlauf-Tab meldet sich an und ab.
+    func setChartsScreen(visible: Bool) {
+        isChartsScreenVisible = visible
+        guard visible else { return }
+        lastHistoryPublish = .now
+        history = historyBuffer
     }
 
     private func discardLiveValues() {
@@ -572,10 +619,15 @@ final class TelemetryManager {
     @ObservationIgnored private var lastPublish: ContinuousClock.Instant?
     @ObservationIgnored private var lastHistoryPublish: ContinuousClock.Instant?
     @ObservationIgnored private var isInBackground = false
+    @ObservationIgnored private var isChartsScreenVisible = false
+    /// Dauer der linearen Bewegung von Zeigern, Lichtbögen und Balken in Sekunden.
+    @ObservationIgnored private(set) var glideDuration = 0.1
     @ObservationIgnored private var dismissedVINs: Set<String> = []
 
     /// Höchstens so oft bekommt die Oberfläche neue Werte.
-    private static let uiInterval: Duration = .milliseconds(150)
+    /// Lässt jeden Messwert der Simulation (10 Hz) durch und deckelt schnellere
+    /// Quellen bei rund 20 Hz.
+    private static let uiInterval: Duration = .milliseconds(45)
     private static let backgroundUIInterval: Duration = .seconds(1)
     private static let historyInterval: Duration = .seconds(1)
     /// Pause zwischen zwei Abfrage-Durchläufen im Hintergrund.
@@ -596,13 +648,15 @@ final class TelemetryManager {
     @ObservationIgnored private var activityStateTask: Task<Void, Never>?
     @ObservationIgnored private var activityUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var lastActivityUpdate: ContinuousClock.Instant?
+    /// Letzte Prüfung, auch wenn nichts gesendet wurde.
+    @ObservationIgnored private var lastActivityCheck: ContinuousClock.Instant?
     @ObservationIgnored private var lastActivitySignature: CarTelemetryAttributes.ContentState?
     /// Ein Warnstufen-Wechsel, der noch auf den Mindestabstand wartet.
     @ObservationIgnored private var isUrgentUpdatePending = false
 
     private static let activityUpdateInterval: Duration = .seconds(2)
     private static let backgroundActivityInterval: Duration = .milliseconds(2_500)
-    private static let urgentActivityInterval: Duration = .seconds(1)
+    private static let urgentActivityInterval: Duration = .seconds(2)
     /// Auch unveränderte Werte werden so oft erneuert, sonst gilt die Kachel als veraltet.
     private static let activityKeepAlive: Duration = .seconds(10)
     /// Ohne neues Update gilt die Live Activity nach dieser Zeit als veraltet.
@@ -618,6 +672,7 @@ final class TelemetryManager {
         }
         obd2Source = OBD2BLEDataSource()
         warningEvaluator = WarningEvaluator(limits: profile.limits)
+        refreshVehicleView()
         // Hält eine aus Phase 3 übernommene Konfiguration sofort fest.
         saveDashboardConfig()
         profileStore.onActiveProfileChange = { [weak self] switched in
@@ -765,6 +820,7 @@ final class TelemetryManager {
             adapterState.clearDetection()
             obd2Source.resetDetection()
         }
+        refreshVehicleView()
         updatePolling()
         gearEstimator.reset()
         warningEvaluator = WarningEvaluator(limits: active.limits)
@@ -1307,7 +1363,7 @@ final class TelemetryManager {
         if warningEvaluator.criticalMetrics != criticalMetrics {
             criticalMetrics = warningEvaluator.criticalMetrics
         }
-        // Ein Wechsel der Warnstufe kommt früher, aber nie öfter als einmal je Sekunde.
+        // Ein Wechsel der Warnstufe kommt früher, aber nie öfter als alle 2 Sekunden.
         if levelChanged { isUrgentUpdatePending = true }
         updateLiveActivity()
     }
@@ -1331,6 +1387,7 @@ final class TelemetryManager {
             )
             attach(newActivity)
             lastActivityUpdate = .now
+            lastActivityCheck = .now
             lastActivitySignature = nil
         } catch {
             errorNotice = .liveActivityFailed(error.localizedDescription)
@@ -1356,11 +1413,12 @@ final class TelemetryManager {
 
         let now = ContinuousClock.now
         let elapsed = lastActivityUpdate.map { now - $0 }
-        if !force, let elapsed {
+        if !force, let lastActivityCheck {
             var minimum = isInBackground ? Self.backgroundActivityInterval : Self.activityUpdateInterval
             if isUrgentUpdatePending { minimum = Self.urgentActivityInterval }
-            if elapsed < minimum { return }
+            if now - lastActivityCheck < minimum { return }
         }
+        lastActivityCheck = now
 
         let content = makeActivityContent()
         let signature = Self.signature(of: content.state)
@@ -1473,6 +1531,7 @@ final class TelemetryManager {
         activityStateTask = nil
         activityUpdateTask = nil
         lastActivityUpdate = nil
+        lastActivityCheck = nil
         lastActivitySignature = nil
         activity = nil
         isLiveActivityActive = false

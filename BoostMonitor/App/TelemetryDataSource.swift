@@ -42,11 +42,15 @@ struct MockTelemetryDataSource: TelemetryDataSource {
             let task = Task.detached(priority: .userInitiated) {
                 var simulation = EngineSimulation()
                 continuation.yield(.connected)
+                let clock = ContinuousClock()
+                var deadline = clock.now
 
                 while !Task.isCancelled {
                     continuation.yield(.sample(simulation.advance(by: interval)))
+                    // Feste Termine statt fester Pausen: gleichmäßiger Takt ohne Drift.
+                    deadline = max(deadline.advanced(by: .seconds(interval)), clock.now)
                     do {
-                        try await Task.sleep(for: .seconds(interval))
+                        try await clock.sleep(until: deadline, tolerance: .milliseconds(5))
                     } catch {
                         break
                     }

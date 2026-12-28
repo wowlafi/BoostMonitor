@@ -165,24 +165,14 @@ struct VehicleProfileEditorView: View {
     // MARK: Gänge
 
     private var gearSection: some View {
-        let ratio = manager.currentGearRatio
-
-        return Section {
-            LabeledContent(tr(.currentRatio)) {
-                Text(ratio.map { TelemetryMetric.format($0, digits: 1) } ?? "––")
-                    .monospacedDigit()
-            }
+        Section {
+            CurrentRatioRow()
             ForEach(Array(VehicleProfile.gearNumbers), id: \.self) { gear in
                 VStack(alignment: .leading, spacing: 6) {
                     OptionalNumberRow(tr(.gearNumber(gear)), value: gearRatio(gear))
-                    Button(tr(.takeGear(gear))) {
-                        if let current = manager.currentGearRatio {
-                            draft.gearRatios[gear] = (current * 10).rounded() / 10
-                        }
+                    TakeGearButton(gear: gear) { current in
+                        draft.gearRatios[gear] = (current * 10).rounded() / 10
                     }
-                    // Ohne eigenen Stil würde ein Tipp auf die Zeile den Wert übernehmen.
-                    .buttonStyle(.borderless)
-                    .disabled(ratio == nil)
                 }
             }
             NumberRow(tr(.tolerance), value: $draft.gearTolerancePercent)
@@ -767,5 +757,38 @@ private struct NumberRow: View {
                 if let newValue { value = newValue }
             }
         ))
+    }
+}
+
+// MARK: - Live-Werte der Gang-Kalibrierung
+
+// Eigene Views, damit neue Messwerte nicht das ganze Formular neu aufbauen.
+
+private struct CurrentRatioRow: View {
+    @Environment(TelemetryManager.self) private var manager
+
+    var body: some View {
+        LabeledContent(tr(.currentRatio)) {
+            Text(manager.currentGearRatio.map { TelemetryMetric.format($0, digits: 1) } ?? "––")
+                .monospacedDigit()
+        }
+    }
+}
+
+private struct TakeGearButton: View {
+    @Environment(TelemetryManager.self) private var manager
+
+    let gear: Int
+    let take: (Double) -> Void
+
+    var body: some View {
+        Button(tr(.takeGear(gear))) {
+            if let current = manager.currentGearRatio {
+                take(current)
+            }
+        }
+        // Ohne eigenen Stil würde ein Tipp auf die Zeile den Wert übernehmen.
+        .buttonStyle(.borderless)
+        .disabled(manager.currentGearRatio == nil)
     }
 }
