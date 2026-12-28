@@ -113,6 +113,8 @@ struct SettingsView: View {
     @State private var isExpertOpen = false
     @AppStorage(Haptics.storageKey) private var isHapticsEnabled = true
     @State private var query = ""
+    @State private var isMoreSensorsOpen = false
+    @State private var newProfile: VehicleProfile?
     @State private var isConfirmingReset = false
 
     private var accent: Color { manager.config.accentColor }
@@ -122,6 +124,9 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
+            // Die Suche steht fest über der Liste und kann nichts mehr überdecken.
+            VStack(spacing: 0) {
+            searchField
             Form {
                 if !isSearching {
                     expandButtons
@@ -139,14 +144,15 @@ struct SettingsView: View {
             .listSectionSpacing(.compact)
             .dashFont(16)
             .scrollContentBackground(.hidden)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .scrollDismissesKeyboard(.immediately)
+            }
             .background(Theme.Colors.background)
             .navigationTitle(tr(.settings))
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: $query,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: tr(.searchPrompt)
-            )
+        }
+        .sheet(item: $newProfile) { draft in
+            NewVehicleSheet(profile: draft)
         }
         // Beim nächsten Öffnen ist wieder alles eingeklappt.
         .onDisappear {
@@ -156,7 +162,34 @@ struct SettingsView: View {
             isSensorListOpen = false
             isAdapterDiagnosticsOpen = false
             isExpertOpen = false
+            isMoreSensorsOpen = false
         }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Theme.Colors.textSecondary)
+            TextField(tr(.searchPrompt), text: $query)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr(.cancel))
+            }
+        }
+        .dashFont(16)
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(Theme.Colors.card, in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     // MARK: Suche
@@ -270,7 +303,10 @@ struct SettingsView: View {
         case .design:
             return "\(config.accentTheme.title) · \(config.fontStyle.title)"
         case .layout:
-            return tr(.activeCount(config.visibleMetrics.count, TelemetryMetric.allCases.count))
+            return tr(.activeAvailable(
+                config.visibleMetrics.count,
+                TelemetryMetric.allCases.filter { manager.isListedSensor($0) }.count
+            ))
         case .carPlay:
             return "\(tr(.valueCount(config.carPlayMetrics.count))) · \(config.carPlayLayout.title)"
         case .alerts:
@@ -313,15 +349,29 @@ struct SettingsView: View {
                 .buttonStyle(.borderless)
             }
 
-            Picker(tr(.vehicle), selection: Binding(
-                get: { manager.profileStore.activeID },
-                set: { manager.activateProfile($0) }
-            )) {
-                ForEach(manager.profileStore.profiles) { profile in
-                    Text(profile.name).tag(profile.id)
+            LabeledContent(tr(.vehicle)) {
+                Menu {
+                    Picker(tr(.vehicle), selection: Binding(
+                        get: { manager.profileStore.activeID },
+                        set: { manager.activateProfile($0) }
+                    )) {
+                        ForEach(manager.profileStore.profiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                        Text(tr(.guestMode)).tag(VehicleProfile.guestID)
+                    }
+                    .pickerStyle(.inline)
+                    Button(tr(.newVehicle), systemImage: "plus") {
+                        newProfile = VehicleProfile(name: "")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(manager.profile.name)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                    }
                 }
             }
-            .pickerStyle(.menu)
 
             Toggle(tr(.liveActivityToggle), isOn: Binding(
                 get: { manager.isLiveActivityActive },
@@ -551,7 +601,11 @@ struct SettingsView: View {
                 Label(tr(.openGarage), systemImage: "car.2")
             }
         }
-        if show(.vehicle, Keywords.gear) {
+        if show(.vehicle, Keywords.gear), manager.profileStore.isGuestActive {
+            Text(tr(.guestEditHint))
+                .dashFont(12)
+                .foregroundStyle(Theme.Colors.textSecondary)
+        } else if show(.vehicle, Keywords.gear) {
             NavigationLink {
                 VehicleProfileEditorView(profile: manager.profile)
             } label: {
@@ -716,6 +770,7 @@ struct SettingsView: View {
         ForEach(MetricGroup.allCases) { group in
             metricGroup(group)
         }
+        moreSensors
         if show(.layout, Keywords.order) {
             DisclosureGroup(tr(.orderOfValues), isExpanded: $isOrderOpen) {
                 ForEach(manager.config.visibleMetrics) { metric in
@@ -732,7 +787,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private func metricGroup(_ group: MetricGroup) -> some View {
-        let all = TelemetryMetric.allCases.filter { $0.group == group }
+        let all = TelemetryMetric.allCases.filter { $0.group == group && manager.isListedSensor($0) }
         let found = all.filter(matchesMetric)
         let showsAll = !isSearching || matches(SettingsSection.layout.title) || matches(group.title)
         let metrics = showsAll ? all : found
@@ -761,6 +816,43 @@ struct SettingsView: View {
                         .monospacedDigit()
                         .foregroundStyle(Theme.Colors.textSecondary)
                 }
+            }
+        }
+    }
+
+    /// Nicht gemeldete Werte und solche, für die erst eine Sonder-PID nötig ist.
+    @ViewBuilder
+    private var moreSensors: some View {
+        let others = TelemetryMetric.allCases.filter { !manager.isListedSensor($0) }
+        let showsAll = !isSearching || matches(SettingsSection.layout.title)
+        let metrics = showsAll ? others : others.filter(matchesMetric)
+
+        if !metrics.isEmpty {
+            DisclosureGroup(isExpanded: Binding(
+                get: { isSearching || isMoreSensorsOpen },
+                set: { isOpen in
+                    guard !isSearching else { return }
+                    isMoreSensorsOpen = isOpen
+                }
+            )) {
+                ForEach(metrics) { metric in
+                    Toggle(isOn: Binding(
+                        get: { manager.config.isVisible(metric) },
+                        set: { manager.config.setVisible($0, for: metric) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(metric.title, systemImage: metric.symbolName)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            Text(manager.sensorState(metric) == .needsCustomPID ? tr(.sensorNeedsPID) : tr(.sensorNotReported))
+                                .dashFont(12)
+                                .foregroundStyle(Theme.Colors.textSecondary)
+                        }
+                    }
+                }
+            } label: {
+                Text(tr(.moreSensors))
+                    .foregroundStyle(Theme.Colors.textSecondary)
             }
         }
     }

@@ -64,6 +64,19 @@ final class VehicleProfileStore {
     /// Wird nach Änderungen am aktiven Profil aufgerufen. `true` beim Profilwechsel.
     @ObservationIgnored var onActiveProfileChange: ((Bool) -> Void)?
 
+    /// Profil des Gast-Modus für fremde Autos. Es liegt nur im Arbeitsspeicher und
+    /// steht nicht in `profiles`, gespeicherte Fahrzeuge bleiben unberührt.
+    private(set) var guestProfile = VehicleProfileStore.makeGuestProfile()
+
+    var isGuestActive: Bool { activeID == VehicleProfile.guestID }
+
+    private static func makeGuestProfile() -> VehicleProfile {
+        var profile = VehicleProfile(name: tr(.guestName))
+        profile.id = VehicleProfile.guestID
+        profile.fuelType = .other
+        return profile
+    }
+
     /// `makeInitialProfile` liefert beim allerersten Start das Profil mit den
     /// bisherigen Einstellungen.
     init(makeInitialProfile: () -> VehicleProfile) {
@@ -82,12 +95,20 @@ final class VehicleProfileStore {
         }
         let storedID = defaults.string(forKey: Self.activeKey).flatMap(UUID.init(uuidString:))
         profiles = loaded
-        activeID = loaded.first { $0.id == storedID }?.id ?? loaded[0].id
+        activeID = storedID == VehicleProfile.guestID
+            ? VehicleProfile.guestID
+            : (loaded.first { $0.id == storedID }?.id ?? loaded[0].id)
         save()
     }
 
     var activeProfile: VehicleProfile {
-        profiles.first { $0.id == activeID } ?? profiles.first ?? VehicleProfile()
+        if isGuestActive {
+            // Der Name folgt der Menüsprache.
+            var guest = guestProfile
+            guest.name = tr(.guestName)
+            return guest
+        }
+        return profiles.first { $0.id == activeID } ?? profiles.first ?? VehicleProfile()
     }
 
     private func save() {
@@ -98,13 +119,23 @@ final class VehicleProfileStore {
     }
 
     func activate(_ id: UUID) {
-        guard id != activeID, profiles.contains(where: { $0.id == id }) else { return }
+        guard id != activeID else { return }
+        guard id == VehicleProfile.guestID || profiles.contains(where: { $0.id == id }) else { return }
+        // Jeder Gast beginnt mit den Standardwerten.
+        if id == VehicleProfile.guestID { guestProfile = Self.makeGuestProfile() }
         activeID = id
         save()
         onActiveProfileChange?(true)
     }
 
     func update(_ profile: VehicleProfile) {
+        if profile.id == VehicleProfile.guestID {
+            let cleaned = profile.sanitized()
+            guard guestProfile != cleaned else { return }
+            guestProfile = cleaned
+            if isGuestActive { onActiveProfileChange?(false) }
+            return
+        }
         guard let index = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
         let cleaned = profile.sanitized()
         guard profiles[index] != cleaned else { return }
@@ -119,6 +150,22 @@ final class VehicleProfileStore {
         if cleaned.id == activeID {
             onActiveProfileChange?(false)
         }
+    }
+
+    /// Fügt ein im Editor neu angelegtes Fahrzeug hinzu.
+    @discardableResult
+    func add(_ profile: VehicleProfile) -> UUID {
+        var added = profile
+        if added.id == VehicleProfile.guestID { added.id = UUID() }
+        let id = append(added)
+        // Eine FIN gehört immer nur zu einem Fahrzeug.
+        if let vin = VehicleProfile.normalizedVIN(added.linkedVIN) {
+            for index in profiles.indices where profiles[index].id != id && profiles[index].linkedVIN == vin {
+                profiles[index].linkedVIN = nil
+            }
+            save()
+        }
+        return id
     }
 
     @discardableResult

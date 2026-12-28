@@ -687,6 +687,13 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         metricOrder.swapAt(index, target)
     }
 
+    /// Tauscht zwei Werte in der Reihenfolge, für gefilterte Listen.
+    mutating func swapOrder(_ first: TelemetryMetric, _ second: TelemetryMetric) {
+        guard let a = metricOrder.firstIndex(of: first),
+              let b = metricOrder.firstIndex(of: second) else { return }
+        metricOrder.swapAt(a, b)
+    }
+
     /// Verschiebt einen aktiven Wert vor den vorigen (-1) oder hinter den nächsten (1) aktiven.
     mutating func moveVisible(_ metric: TelemetryMetric, by offset: Int) {
         let visible = visibleMetrics

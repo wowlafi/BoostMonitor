@@ -71,8 +71,21 @@ enum CSVLogFormat {
         return unit.isEmpty || column.metric == .runTime ? column.metric.title : "\(column.metric.title) (\(unit))"
     }
 
-    static func header(_ dialect: CSVDialect) -> String {
-        (["timestamp_iso8601", "elapsed_s", "profile", "source", "gear"] + columns.map(\.header))
+    /// Messgröße zu einer Spaltenüberschrift, `nil` bei unbekannten Spalten.
+    static func metric(forHeader header: String) -> TelemetryMetric? {
+        if header == "gear" { return .gear }
+        return columns.first { $0.header == header }?.metric
+    }
+
+    /// Alle Größen, für die es eine Spalte gibt.
+    static var allMetrics: Set<TelemetryMetric> {
+        Set(columns.map(\.metric) + [.gear])
+    }
+
+    static func header(_ dialect: CSVDialect, metrics: Set<TelemetryMetric> = CSVLogFormat.allMetrics) -> String {
+        let gear = metrics.contains(.gear) ? ["gear"] : []
+        let values = columns.filter { metrics.contains($0.metric) }.map(\.header)
+        return (["timestamp_iso8601", "elapsed_s", "profile", "source"] + gear + values)
             .joined(separator: String(dialect.separator))
     }
 
@@ -82,17 +95,20 @@ enum CSVLogFormat {
         profile: String,
         isSimulated: Bool,
         timestamp: String,
-        dialect: CSVDialect
+        dialect: CSVDialect,
+        metrics: Set<TelemetryMetric> = CSVLogFormat.allMetrics
     ) -> String {
         var fields = [
             timestamp,
             number(elapsed, digits: 2, dialect: dialect),
             escaped(profile, dialect: dialect),
-            isSimulated ? "simulation" : "obd2",
-            data.gear.map(TelemetryMetric.gearText) ?? ""
+            isSimulated ? "simulation" : "obd2"
         ]
+        if metrics.contains(.gear) {
+            fields.append(data.gear.map(TelemetryMetric.gearText) ?? "")
+        }
         // Fehlende Werte bleiben leer, niemals 0.
-        fields += columns.map { column in
+        fields += columns.filter { metrics.contains($0.metric) }.map { column in
             data[column.metric].map { number($0, digits: column.digits, dialect: dialect) } ?? ""
         }
         return fields.joined(separator: String(dialect.separator))
@@ -145,6 +161,36 @@ struct CSVLogFile: Identifiable, Hashable, Sendable {
     var id: URL { url }
 }
 
+// MARK: - Schreiben
+
+/// Schreibt abseits des Hauptthreads. Alle Zugriffe laufen nacheinander auf `queue`.
+private final class CSVFileWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "BoostMonitor.CSVWriter", qos: .utility)
+    private let handle: FileHandle
+
+    init(handle: FileHandle) {
+        self.handle = handle
+    }
+
+    func write(_ data: Data, onError: @escaping @Sendable (String) -> Void) {
+        queue.async {
+            do {
+                try self.handle.write(contentsOf: data)
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Wartet, bis alles geschrieben ist, und schließt die Datei.
+    func close(writing data: Data?) throws {
+        try queue.sync {
+            defer { try? handle.close() }
+            if let data { try handle.write(contentsOf: data) }
+        }
+    }
+}
+
 // MARK: - Datenlogger
 
 /// Schreibt Live-Messwerte in CSV-Dateien unter `Documents/Logs`.
@@ -160,7 +206,10 @@ final class CSVDataLogger {
     private var errorNotice: L10n?
     var errorMessage: String? { errorNotice?.text }
 
-    @ObservationIgnored private var handle: FileHandle?
+    @ObservationIgnored private var writer: CSVFileWriter?
+    /// Spalten der laufenden Datei, `nil` bis zur ersten Zeile.
+    @ObservationIgnored private var columns: Set<TelemetryMetric>?
+    @ObservationIgnored private var writtenRows = 0
     @ObservationIgnored private var fileURL: URL?
     @ObservationIgnored private var buffer = ""
     /// Gilt für die ganze Datei, auch wenn die Einstellung währenddessen wechselt.
@@ -192,60 +241,94 @@ final class CSVDataLogger {
         let url = Self.directory.appending(path: "PurrSpec_\(nameFormatter.string(from: now)).csv")
         do {
             try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
-            // UTF-8-BOM, damit Excel Umlaute erkennt.
-            try Data(("\u{FEFF}" + CSVLogFormat.header(dialect) + "\r\n").utf8).write(to: url, options: .withoutOverwriting)
+            // UTF-8-BOM, damit Excel Umlaute erkennt. Die Kopfzeile folgt mit der ersten
+            // Messung, erst dann ist bekannt, welche Werte das Auto liefert.
+            try Data("\u{FEFF}".utf8).write(to: url, options: .withoutOverwriting)
             let newHandle = try FileHandle(forWritingTo: url)
             try newHandle.seekToEnd()
-            handle = newHandle
+            writer = CSVFileWriter(handle: newHandle)
         } catch {
             errorNotice = .recordingStartFailed(error.localizedDescription)
             return
         }
         fileURL = url
         buffer = ""
+        columns = nil
+        writtenRows = 0
         rowCount = 0
         startDate = now
         lastFlush = now
         isRecording = true
     }
 
-    func append(_ data: CarTelemetryData, profile: String, isSimulated: Bool) {
+    /// `expected` wird nur für die erste Zeile gefragt. Angelegt werden diese Größen
+    /// und alle, die die erste Messung schon enthält.
+    func append(
+        _ data: CarTelemetryData,
+        profile: String,
+        isSimulated: Bool,
+        expected: () -> Set<TelemetryMetric>
+    ) {
         guard isRecording, let startDate else { return }
+        let metrics: Set<TelemetryMetric>
+        if let columns {
+            metrics = columns
+        } else {
+            metrics = expected()
+                .union(CSVLogFormat.allMetrics.filter { data[$0] != nil })
+                .intersection(CSVLogFormat.allMetrics)
+            columns = metrics
+            buffer += CSVLogFormat.header(dialect, metrics: metrics) + "\r\n"
+        }
         buffer += CSVLogFormat.row(
             data: data,
             elapsed: max(data.timestamp.timeIntervalSince(startDate), 0),
             profile: profile,
             isSimulated: isSimulated,
             timestamp: timestampFormatter.string(from: data.timestamp),
-            dialect: dialect
+            dialect: dialect,
+            metrics: metrics
         ) + "\r\n"
-        rowCount += 1
+        writtenRows += 1
         if Date().timeIntervalSince(lastFlush) >= Self.flushInterval {
             flush()
         }
     }
 
+    /// Übergibt die gesammelten Zeilen an den Schreib-Thread, etwa einmal je Sekunde.
     func flush() {
         lastFlush = Date()
-        guard let handle, !buffer.isEmpty else { return }
-        do {
-            try handle.write(contentsOf: Data(buffer.utf8))
-            buffer = ""
-        } catch {
-            buffer = ""
-            errorNotice = .writeFailed(error.localizedDescription)
-            stop()
+        if rowCount != writtenRows { rowCount = writtenRows }
+        guard let writer, !buffer.isEmpty else { return }
+        let data = Data(buffer.utf8)
+        buffer = ""
+        writer.write(data) { [weak self] message in
+            Task { @MainActor [weak self] in
+                self?.writeFailed(message)
+            }
         }
+    }
+
+    private func writeFailed(_ message: String) {
+        guard isRecording else { return }
+        errorNotice = .writeFailed(message)
+        stop()
     }
 
     func stop() {
         guard isRecording else { return }
         isRecording = false
-        flush()
-        try? handle?.close()
-        handle = nil
+        rowCount = writtenRows
+        do {
+            try writer?.close(writing: buffer.isEmpty ? nil : Data(buffer.utf8))
+        } catch {
+            errorNotice = .writeFailed(error.localizedDescription)
+        }
+        writer = nil
+        buffer = ""
+        columns = nil
         // Ohne einen einzigen Messwert bleibt keine leere Datei zurück.
-        if rowCount == 0, let fileURL {
+        if writtenRows == 0, let fileURL {
             try? FileManager.default.removeItem(at: fileURL)
         }
         fileURL = nil

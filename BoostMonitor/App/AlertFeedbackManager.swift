@@ -86,11 +86,20 @@ final class AlertFeedbackManager {
     /// Größen, die die letzte Sequenz bereits abgedeckt hat.
     @ObservationIgnored private var announced: Set<TelemetryMetric> = []
     @ObservationIgnored private var player: AVAudioPlayer?
-    @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+    /// Entsteht erst bei der ersten Ansage, nicht schon beim App-Start.
+    @ObservationIgnored private var synthesizer: AVSpeechSynthesizer?
     @ObservationIgnored private var speechObserver: SpeechObserver?
     @ObservationIgnored private var speakingID: ObjectIdentifier?
     @ObservationIgnored private var isSessionActive = false
     @ObservationIgnored private var deactivationTask: Task<Void, Never>?
+    /// Zählt jede Aktivierung, damit eine verspätete Freigabe nichts verwechselt.
+    @ObservationIgnored private var sessionGeneration = 0
+    /// `setActive` blockiert, teils für Hunderte Millisekunden. Darum läuft es nie auf
+    /// dem Hauptthread, und die Reihenfolge der Aufrufe bleibt erhalten.
+    @ObservationIgnored private let sessionQueue = DispatchQueue(
+        label: "BoostMonitor.AudioSession",
+        qos: .userInitiated
+    )
 
     init() {
         let observer = SpeechObserver { [weak self] id in
@@ -99,7 +108,6 @@ final class AlertFeedbackManager {
             }
         }
         speechObserver = observer
-        synthesizer.delegate = observer
     }
 
     // MARK: Steuerung
@@ -286,7 +294,7 @@ final class AlertFeedbackManager {
 
     private func playHint() async {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        await playTone(ToneFactory.wave(notes: [(880, 0.16), (1_320, 0.22)], volume: 0.5))
+        await playTone(Self.hintWave)
         guard !Task.isCancelled, isSpeechEnabled else { return }
         await speak(tr(.speakOilWarm))
     }
@@ -296,15 +304,17 @@ final class AlertFeedbackManager {
         AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
     }
 
-    /// Sechs kräftige Töne, rund 3,6 Sekunden.
-    private static var criticalWave: Data {
+    /// Sechs kräftige Töne, rund 3,6 Sekunden. Wird nur einmal berechnet.
+    private static let criticalWave: Data = {
         let beep: [(Double, Double)] = [(1_760, 0.38), (0, 0.22)]
         return ToneFactory.wave(notes: Array(repeating: beep, count: 6).flatMap { $0 }, volume: 0.95)
-    }
+    }()
+
+    private static let hintWave: Data = ToneFactory.wave(notes: [(880, 0.16), (1_320, 0.22)], volume: 0.5)
 
     /// Wartet, bis der Ton vollständig abgespielt ist.
     private func playTone(_ wave: Data) async {
-        guard activateSession() else { return }
+        guard await activateSession(), !Task.isCancelled else { return }
         do {
             let newPlayer = try AVAudioPlayer(data: wave)
             player = newPlayer
@@ -321,7 +331,8 @@ final class AlertFeedbackManager {
 
     /// Wartet auf die Rückmeldung des `AVSpeechSynthesizerDelegate`.
     private func speak(_ text: String) async {
-        guard activateSession() else { return }
+        guard await activateSession(), !Task.isCancelled else { return }
+        let synthesizer = self.synthesizer ?? makeSynthesizer()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: LanguageCenter.shared.language.speechCode)
         utterance.preUtteranceDelay = 0.2
@@ -333,6 +344,13 @@ final class AlertFeedbackManager {
             await pause(milliseconds: 100)
             if Task.isCancelled || speakingID != id { break }
         }
+    }
+
+    private func makeSynthesizer() -> AVSpeechSynthesizer {
+        let created = AVSpeechSynthesizer()
+        created.delegate = speechObserver
+        synthesizer = created
+        return created
     }
 
     private func speechEnded(_ id: ObjectIdentifier) {
@@ -350,7 +368,7 @@ final class AlertFeedbackManager {
         player?.stop()
         player = nil
         speakingID = nil
-        synthesizer.stopSpeaking(at: .immediate)
+        synthesizer?.stopSpeaking(at: .immediate)
         playing = nil
         releaseSession()
         if pending != nil { startWorker() }
@@ -358,39 +376,61 @@ final class AlertFeedbackManager {
 
     // MARK: Audio-Session
 
-    /// Andere Wiedergabe wird nur leiser und danach wieder normal.
-    private func activateSession() -> Bool {
+    /// Andere Wiedergabe wird nur leiser und danach wieder normal. Aktiviert wird
+    /// ausschließlich unmittelbar vor einem Warnton oder einer Ansage.
+    private func activateSession() async -> Bool {
         deactivationTask?.cancel()
         deactivationTask = nil
-        guard !isSessionActive else { return true }
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
-            try session.setActive(true)
-            isSessionActive = true
-            errorNotice = nil
-            return true
-        } catch {
-            errorNotice = .soundFailed(error.localizedDescription)
+        sessionGeneration += 1
+        isSessionActive = true
+        let failure: String? = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+                    try session.setActive(true)
+                    continuation.resume(returning: nil)
+                } catch {
+                    continuation.resume(returning: error.localizedDescription)
+                }
+            }
+        }
+        if let failure {
+            errorNotice = .soundFailed(failure)
+            releaseSession()
             return false
+        }
+        errorNotice = nil
+        return true
+    }
+
+    private func deactivateSession() async -> Bool {
+        await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                do {
+                    try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    continuation.resume(returning: true)
+                } catch {
+                    continuation.resume(returning: false)
+                }
+            }
         }
     }
 
-    /// Gibt die Audio-Session frei, damit andere Musik ihre normale Lautstärke
-    /// zurückbekommt. Es läuft nie eine Stille-Schleife.
+    /// Gibt die Audio-Session frei, damit Musik und Siri wieder normal laufen. Es läuft
+    /// nie eine Stille-Schleife. Lehnt iOS ab (die Sprachausgabe klingt noch aus),
+    /// wird weiter versucht, bis die Session wirklich frei ist.
     private func releaseSession() {
         guard isSessionActive, deactivationTask == nil else { return }
+        let generation = sessionGeneration
         deactivationTask = Task { [weak self] in
-            // iOS lehnt das Deaktivieren ab, solange die Sprachausgabe noch ausklingt.
-            for _ in 0..<8 {
+            for attempt in 0..<60 {
                 guard !Task.isCancelled, let self else { return }
-                do {
-                    try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-                    self.isSessionActive = false
+                if await self.deactivateSession() {
+                    if self.sessionGeneration == generation { self.isSessionActive = false }
                     break
-                } catch {
-                    try? await Task.sleep(for: .milliseconds(400))
                 }
+                try? await Task.sleep(for: .milliseconds(attempt < 8 ? 400 : 2_000))
             }
             guard !Task.isCancelled else { return }
             self?.deactivationTask = nil

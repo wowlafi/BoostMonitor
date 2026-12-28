@@ -51,7 +51,11 @@ enum SeriesMath {
         guard points.count > maxCount, maxCount >= 4,
               let first = points.first, let last = points.last, last.x > first.x else { return points }
         let width = (last.x - first.x) / Double(maxCount / 2 - 1)
-        return minMax(points, bucketWidth: width, offset: -first.x)
+        var result = minMax(points, bucketWidth: width, offset: -first.x)
+        // Anfang und Ende bleiben erhalten, sonst wirkt die Kurve kürzer als sie ist.
+        if result.first?.x != first.x { result.insert(first, at: 0) }
+        if result.last?.x != last.x { result.append(last) }
+        return result
     }
 
     /// Der Punkt mit der nächstgelegenen Zeit. `points` sind nach Zeit sortiert.
@@ -92,6 +96,13 @@ struct CSVLogTable: Sendable {
     let skippedRows: Int
 
     var rowCount: Int { times.count }
+
+    /// Erste und letzte Zeit der Datei, auch wenn eine Spalte früher endet.
+    var timeRange: ClosedRange<Double> {
+        let first = times.min() ?? 0
+        let last = times.max() ?? 0
+        return first...max(last, first + 1)
+    }
 
     var duration: Double {
         guard let first = times.min(), let last = times.max() else { return 0 }

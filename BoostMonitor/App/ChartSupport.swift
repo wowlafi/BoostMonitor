@@ -50,8 +50,11 @@ struct ChartCallout: View {
                 .foregroundStyle(Theme.Colors.textSecondary)
         }
         .monospacedDigit()
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        // Das Schild nimmt immer seine volle Breite, nie "…".
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: true)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
         .background(Theme.Colors.card, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(color, lineWidth: 1))
     }

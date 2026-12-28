@@ -19,6 +19,8 @@ struct OBD2SensorStatus: Hashable, Identifiable, Sendable {
     /// Abfrage, zum Beispiel "010B". Leer, wenn es nur per Sonder-PID ginge.
     let request: String
     let isSupported: Bool
+    /// Zugehörige Messgröße, `nil` beim Umgebungsdruck.
+    var metric: TelemetryMetric? = nil
 
     var title: String { name.text }
     var requestText: String { request.isEmpty ? tr(.customPIDOnly) : request }
@@ -83,6 +85,8 @@ struct OBD2Configuration: Hashable, Sendable {
     var neededMetrics: Set<TelemetryMetric> = [.boost, .rpm]
     /// Solange der Beschleunigungs-Timer scharf ist, hat `010D` Vorrang.
     var prioritizeSpeed = false
+    /// Zusätzliche Pause zwischen zwei Durchläufen, im Hintergrund größer als 0.
+    var cyclePause: TimeInterval = 0
 
     /// Sendbare, eingeschaltete Sonder-PIDs.
     var activeCustomPIDs: [CustomPIDDefinition] {
@@ -1308,7 +1312,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 return OBD2SensorStatus(
                     name: .gearCalculated,
                     request: "010C ÷ 010D",
-                    isSupported: isSupported(.engineRPM) && isSupported(.vehicleSpeed)
+                    isSupported: isSupported(.engineRPM) && isSupported(.vehicleSpeed),
+                    metric: metric
                 )
             }
             if let definition = customPID(for: metric),
@@ -1317,16 +1322,17 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                     name: .metricTitle(metric),
                     request: definition.normalizedCommand,
                     // Noch nicht abgefragte Sonder-PIDs gelten erst nach einer Antwort als vorhanden.
-                    isSupported: values[PollItem.custom(definition).key] != nil
+                    isSupported: values[PollItem.custom(definition).key] != nil,
+                    metric: metric
                 )
             }
             if metric == .voltage, hasAdapterVoltage {
-                return OBD2SensorStatus(name: .metricTitle(metric), request: "ATRV", isSupported: true)
+                return OBD2SensorStatus(name: .metricTitle(metric), request: "ATRV", isSupported: true, metric: metric)
             }
             guard let pid = standardPID(for: metric) else {
-                return OBD2SensorStatus(name: .metricTitle(metric), request: "", isSupported: false)
+                return OBD2SensorStatus(name: .metricTitle(metric), request: "", isSupported: false, metric: metric)
             }
-            return OBD2SensorStatus(name: .metricTitle(metric), request: pid.request, isSupported: isSupported(pid))
+            return OBD2SensorStatus(name: .metricTitle(metric), request: pid.request, isSupported: isSupported(pid), metric: metric)
         }
 
         let ambient = OBD2SensorStatus(
@@ -1469,7 +1475,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         poll(items) {
             self.publishSample()
             // Lässt der Bluetooth-Queue Luft und bremst Adapter ohne schnelle Werte.
-            self.schedule(after: isIdle ? 0.25 : (self.fastItems.isEmpty ? 0.1 : 0.01)) { self.runCycle() }
+            let pause = isIdle ? 0.25 : (self.fastItems.isEmpty ? 0.1 : 0.01)
+            self.schedule(after: max(pause, self.configuration.cyclePause)) { self.runCycle() }
         }
     }
 

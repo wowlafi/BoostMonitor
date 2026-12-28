@@ -36,6 +36,7 @@ struct ContentView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             switch phase {
             case .active:
+                manager.setAppInBackground(false)
                 UIApplication.shared.isIdleTimerDisabled = keepDisplayAwake
                 if wasInBackground {
                     wasInBackground = false
@@ -43,6 +44,7 @@ struct ContentView: View {
                 }
             case .background:
                 wasInBackground = true
+                manager.setAppInBackground(true)
             default:
                 break
             }

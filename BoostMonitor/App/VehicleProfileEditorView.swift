@@ -9,9 +9,16 @@ struct VehicleProfileEditorView: View {
     @State private var draft: VehicleProfile
     @State private var isConfirmingDeletion = false
     @State private var isExpertOpen = false
+    @State private var isMoreSensorsOpen = false
 
-    init(profile: VehicleProfile) {
+    /// Ein neues Fahrzeug steht noch nicht in der Garage.
+    private let isNew: Bool
+    private let onSaved: () -> Void
+
+    init(profile: VehicleProfile, isNew: Bool = false, onSaved: @escaping () -> Void = {}) {
         _draft = State(initialValue: profile)
+        self.isNew = isNew
+        self.onSaved = onSaved
     }
 
     private var accent: Color { manager.config.accentColor }
@@ -33,21 +40,33 @@ struct VehicleProfileEditorView: View {
                 carPlaySection
             }
             expertSection
-            actionSection
+            if !isNew {
+                actionSection
+            }
         }
         .dashFont(16)
         .scrollContentBackground(.hidden)
         .background(Theme.Colors.background)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(draft.name.isEmpty ? tr(.vehicle) : draft.name)
+        .navigationTitle(isNew ? tr(.newVehicleTitle) : (draft.name.isEmpty ? tr(.vehicle) : draft.name))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { manager.setGearCalibration(active: true) }
         .onDisappear { manager.setGearCalibration(active: false) }
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(tr(.save)) {
-                    manager.profileStore.update(draft)
+                    if isNew {
+                        manager.addProfile(draft)
+                    } else {
+                        manager.profileStore.update(draft)
+                    }
                     dismiss()
+                    onSaved()
+                }
+            }
+            if isNew {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(tr(.cancel)) { dismiss() }
                 }
             }
         }
@@ -58,6 +77,7 @@ struct VehicleProfileEditorView: View {
     private var baseSection: some View {
         Section(tr(.masterData)) {
             TextField("Name", text: $draft.name)
+            TextField(tr(.shortNameField), text: optionalText(\.customShortName))
             TextField(tr(.notes), text: $draft.notes, axis: .vertical)
             Picker(tr(.fuel), selection: $draft.fuelType) {
                 ForEach(FuelType.allCases) { fuel in
@@ -396,11 +416,56 @@ struct VehicleProfileEditorView: View {
 
     private var layoutValueSection: some View {
         Section(tr(.visibleValuesOrder)) {
-            ForEach(layoutConfig.metricOrder) { metric in
+            ForEach(listedMetrics) { metric in
                 layoutRow(metric)
+            }
+            if !otherMetrics.isEmpty {
+                DisclosureGroup(tr(.moreSensors), isExpanded: $isMoreSensorsOpen) {
+                    ForEach(otherMetrics) { metric in
+                        Toggle(isOn: Binding(
+                            get: { layoutConfig.isVisible(metric) },
+                            set: { isOn in changeLayout { $0.setVisible(isOn, for: metric) } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(metric.title)
+                                Text(sensorState(metric) == .needsCustomPID ? tr(.sensorNeedsPID) : tr(.sensorNotReported))
+                                    .dashFont(12)
+                                    .foregroundStyle(Theme.Colors.textSecondary)
+                            }
+                        }
+                        .tint(accent)
+                    }
+                }
             }
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    /// Die Erkennung gehört zum verbundenen Auto, also nur zum aktiven oder neuen Profil.
+    private func sensorState(_ metric: TelemetryMetric) -> SensorState {
+        let isConnectedCar = isNew
+            ? draft.linkedVIN != nil && draft.linkedVIN == manager.adapterState.vin
+            : draft.id == manager.profileStore.activeID
+        return SensorAvailability.state(
+            of: metric,
+            supported: isConnectedCar ? manager.supportedMetrics : nil,
+            custom: Set(draft.activeCustomPIDs.map(\.targetMetric))
+        )
+    }
+
+    private var listedMetrics: [TelemetryMetric] {
+        layoutConfig.metricOrder.filter { layoutConfig.isVisible($0) || sensorState($0) == .available }
+    }
+
+    private var otherMetrics: [TelemetryMetric] {
+        layoutConfig.metricOrder.filter { !listedMetrics.contains($0) }
+    }
+
+    /// Tauscht mit dem Nachbarn in der angezeigten Liste.
+    private func move(_ metric: TelemetryMetric, by offset: Int) {
+        let listed = listedMetrics
+        guard let index = listed.firstIndex(of: metric), listed.indices.contains(index + offset) else { return }
+        changeLayout { $0.swapOrder(metric, listed[index + offset]) }
     }
 
     private func layoutRow(_ metric: TelemetryMetric) -> some View {
@@ -412,7 +477,7 @@ struct VehicleProfileEditorView: View {
             .tint(accent)
 
             Button {
-                changeLayout { $0.move(metric, by: -1) }
+                move(metric, by: -1)
             } label: {
                 Image(systemName: "chevron.up")
                     .frame(width: 30, height: 34)
@@ -421,7 +486,7 @@ struct VehicleProfileEditorView: View {
             .accessibilityLabel(tr(.moveUp(metric.title)))
 
             Button {
-                changeLayout { $0.move(metric, by: 1) }
+                move(metric, by: 1)
             } label: {
                 Image(systemName: "chevron.down")
                     .frame(width: 30, height: 34)

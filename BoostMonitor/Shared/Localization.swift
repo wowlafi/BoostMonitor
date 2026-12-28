@@ -757,3 +757,45 @@ extension L10n {
 extension L10n {
     static let intentNotReady = L10n("PurrSpec ist noch nicht bereit. Öffne die App und versuche es erneut.", "PurrSpec is not ready yet. Open the app and try again.")
 }
+
+// MARK: - Fahrzeugwechsel
+
+extension L10n {
+    static let guestName = L10n("Gast", "Guest")
+    static let guestMode = L10n("Standard / Gast (ohne Profil)", "Standard / guest (no profile)")
+    static let guestHint = L10n("Nur Standard-OBD2, ändert kein gespeichertes Profil", "Standard OBD2 only, changes no saved profile")
+    static let newVehicle = L10n("Neues Fahrzeug anlegen", "Add new vehicle")
+    static let newVehicleTitle = L10n("Neues Fahrzeug", "New vehicle")
+    static let manageGarage = L10n("Garage verwalten", "Manage garage")
+    static let switchVehicle = L10n("Fahrzeug wechseln", "Switch vehicle")
+    static let newCarDetected = L10n("Neues Auto erkannt", "New car detected")
+    static let vinShort = L10n("FIN", "VIN")
+    static let createAsProfile = L10n("Als neues Profil anlegen", "Create new profile")
+    static let useStandard = L10n("Standard nutzen", "Use standard")
+    static func linkWith(_ name: String) -> L10n { L10n("Mit „\(name)“ verknüpfen", "Link to “\(name)”") }
+    static let shortNameField = L10n("Kurzname fürs Cockpit (optional)", "Short name for cockpit (optional)")
+    static let guestEditHint = L10n("Gast-Modus: Änderungen gelten nur bis zum nächsten Fahrzeugwechsel oder App-Neustart.", "Guest mode: changes last only until the next vehicle switch or app restart.")
+}
+
+// MARK: - Aufzeichnungen ansehen
+
+extension L10n {
+    static let zoomAll = L10n("Gesamt", "All")
+    static let zoomReset = L10n("Zoom zurücksetzen", "Reset zoom")
+    static let chartGestureHint = L10n("Zwei Finger zoomen, wischen verschiebt, antippen zeigt den Wert.", "Pinch to zoom, swipe to pan, tap to show the value.")
+    static func valueEndsAt(_ last: String, _ end: String) -> L10n {
+        L10n("Dieser Messwert wurde nur bis \(last) geliefert, die Datei läuft bis \(end).", "This value was only delivered until \(last), the file runs to \(end).")
+    }
+    static let rpmUnit = L10n("U/min", "rpm")
+}
+
+// MARK: - Sensorliste
+
+extension L10n {
+    static let moreSensors = L10n("Weitere Sensoren (nicht unterstützt / Code nötig)", "More sensors (unsupported / code needed)")
+    static let sensorNotReported = L10n("Nicht gemeldet", "Not reported")
+    static let sensorNeedsPID = L10n("Sonder-PID nötig", "Custom PID needed")
+    static func activeAvailable(_ active: Int, _ available: Int) -> L10n {
+        L10n("\(active) aktiv (\(available) verfügbar)", "\(active) active (\(available) available)")
+    }
+}

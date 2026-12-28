@@ -8,6 +8,7 @@ struct DashboardView: View {
     @State private var isShowingRecording = false
     @State private var isShowingDimmer = false
     @State private var isShowingAdapterSheet = false
+    @State private var isShowingProfiles = false
     @State private var isLockRequested = false
     @State private var isLandscape = false
 
@@ -55,6 +56,9 @@ struct DashboardView: View {
         .sheet(isPresented: $isShowingAdapterSheet) {
             AdapterConnectSheet()
         }
+        .sheet(isPresented: $isShowingProfiles) {
+            ProfileSwitcherSheet()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { manager.logger.flush() }
         }
@@ -72,8 +76,6 @@ struct DashboardView: View {
                         .monospacedDigit()
                         .frame(maxWidth: 70)
                         .foregroundStyle(Theme.Colors.statusCritical)
-                } else {
-                    Text("Logs")
                 }
             }
             .dashFont(13)
@@ -183,40 +185,35 @@ struct DashboardView: View {
         }
     }
 
-    /// Verbindungspunkt, Quelle und Profil-Kurzname. Tippen wechselt das Fahrzeug.
+    /// Verbindungspunkt und Profil-Kurzname. Tippen öffnet den Fahrzeugwechsel.
     private var statusPill: some View {
-        Menu {
-            ForEach(manager.profileStore.profiles) { profile in
-                Button {
-                    manager.activateProfile(profile.id)
-                } label: {
-                    if profile.id == manager.profileStore.activeID {
-                        Label(profile.name, systemImage: "checkmark")
-                    } else {
-                        Text(profile.name)
-                    }
-                }
-            }
+        Button {
+            isShowingProfiles = true
         } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(statusDotColor)
                     .frame(width: 9, height: 9)
-                Text(manager.dataSourceMode == .simulation ? "Simulation" : "Adapter")
-                    .foregroundStyle(Theme.Colors.textSecondary)
-                    .layoutPriority(1)
+                // Nur die Simulation wird benannt, so bleibt Platz für den Namen.
+                if manager.dataSourceMode == .simulation {
+                    Text("SIM")
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
                 Text(manager.profile.shortName)
                 Image(systemName: "chevron.up.chevron.down")
+                    .foregroundStyle(Theme.Colors.textSecondary)
             }
             .dashFont(13)
             .lineLimit(1)
-            .minimumScaleFactor(0.7)
+            .minimumScaleFactor(0.85)
             .foregroundStyle(Theme.Colors.textPrimary)
             .padding(.horizontal, 12)
             .frame(height: 30)
             .background(Theme.Colors.card, in: Capsule())
             .overlay(Capsule().strokeBorder(accent.opacity(0.6), lineWidth: 1))
         }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
         .accessibilityLabel("\(manager.connectionTitle), \(tr(.vehicleProfile)) \(manager.profile.name)")
     }
 
@@ -621,6 +618,11 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var messages: some View {
+        if let vin = manager.unknownVIN {
+            UnknownVehicleCard(vin: vin)
+                .disabled(isLocked)
+                .opacity(isLocked ? 0.45 : 1)
+        }
         if !bannerCriticalMetrics.isEmpty {
             criticalBanner
         } else if manager.warning.level != .normal {

@@ -372,8 +372,11 @@ final class TelemetryManager {
     private(set) var isLiveActivityActive = false
     private var errorNotice: L10n?
     var errorMessage: String? { errorNotice?.text }
-    /// Verlauf der letzten 5 Minuten für die Diagramme.
+    /// Verlauf der letzten 5 Minuten für die Diagramme. Die Oberfläche bekommt nur
+    /// einmal je Sekunde einen neuen Stand, gesammelt wird in `historyBuffer`.
     private(set) var history = TelemetryHistory()
+    /// FIN des verbundenen Autos, die zu keinem Profil gehört und noch offen ist.
+    private(set) var detectedVIN: String?
     /// Bluetooth-Suche, Verbindung und erkannte Sensoren des OBD2-Adapters.
     private(set) var adapterState = OBD2BLEDataSource.initialState()
 
@@ -489,10 +492,52 @@ final class TelemetryManager {
     /// Übersetzt die laufende Warnung neu und aktualisiert die Kachel sofort.
     private func languageDidChange() {
         LanguageCenter.shared.language = globalConfig.appLanguage
-        if warning.level != .normal, let current {
-            warning = warningEvaluator.evaluate(current)
+        if warning.level != .normal, let latest {
+            warning = warningEvaluator.evaluate(latest)
         }
         updateLiveActivity(force: true)
+    }
+
+    // MARK: Vordergrund und Hintergrund
+
+    /// Im Hintergrund (CarPlay) wird seltener gezeichnet und etwas ruhiger abgefragt.
+    func setAppInBackground(_ background: Bool) {
+        guard background != isInBackground else { return }
+        isInBackground = background
+        if !background {
+            publishLiveValues(force: true)
+        }
+        updatePolling()
+    }
+
+    private func publishLiveValues(force: Bool = false) {
+        let now = ContinuousClock.now
+        let interval = isInBackground ? Self.backgroundUIInterval : Self.uiInterval
+        if force || lastPublish.map({ now - $0 >= interval }) ?? true {
+            lastPublish = now
+            current = latest
+            if peaks != peakBuffer { peaks = peakBuffer }
+        }
+        // Die Diagramme sind im Hintergrund nie sichtbar.
+        guard !isInBackground else { return }
+        if force || lastHistoryPublish.map({ now - $0 >= Self.historyInterval }) ?? true {
+            lastHistoryPublish = now
+            history = historyBuffer
+        }
+    }
+
+    private func discardLiveValues() {
+        latest = nil
+        current = nil
+        historyBuffer.clear()
+        history.clear()
+        lastPublish = nil
+        lastHistoryPublish = nil
+    }
+
+    private func discardPeaks() {
+        peakBuffer.reset()
+        peaks.reset()
     }
 
     /// Simulation oder echter OBD2-Adapter.
@@ -508,6 +553,7 @@ final class TelemetryManager {
             clearMeasurements()
             adapterState.clearDetection()
             adapterState.vin = nil
+            detectedVIN = nil
             errorNotice = nil
             if dataSourceMode == .obd2, RememberedAdapter.load() != nil {
                 connectAdapter()
@@ -517,6 +563,23 @@ final class TelemetryManager {
 
     @ObservationIgnored private let obd2Source: OBD2BLEDataSource
     @ObservationIgnored private var adapterStateTask: Task<Void, Never>?
+
+    // Immer aktuell, aber nicht beobachtet: So löst nicht jeder Messwert ein
+    // Neuzeichnen aller Ansichten aus.
+    @ObservationIgnored private var latest: CarTelemetryData?
+    @ObservationIgnored private var peakBuffer = TelemetryPeaks()
+    @ObservationIgnored private var historyBuffer = TelemetryHistory()
+    @ObservationIgnored private var lastPublish: ContinuousClock.Instant?
+    @ObservationIgnored private var lastHistoryPublish: ContinuousClock.Instant?
+    @ObservationIgnored private var isInBackground = false
+    @ObservationIgnored private var dismissedVINs: Set<String> = []
+
+    /// Höchstens so oft bekommt die Oberfläche neue Werte.
+    private static let uiInterval: Duration = .milliseconds(150)
+    private static let backgroundUIInterval: Duration = .seconds(1)
+    private static let historyInterval: Duration = .seconds(1)
+    /// Pause zwischen zwei Abfrage-Durchläufen im Hintergrund.
+    private static let backgroundCyclePause: TimeInterval = 0.25
 
     // Datenverarbeitung
     @ObservationIgnored private var smoother = TelemetrySmoother()
@@ -533,8 +596,15 @@ final class TelemetryManager {
     @ObservationIgnored private var activityStateTask: Task<Void, Never>?
     @ObservationIgnored private var activityUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var lastActivityUpdate: ContinuousClock.Instant?
+    @ObservationIgnored private var lastActivitySignature: CarTelemetryAttributes.ContentState?
+    /// Ein Warnstufen-Wechsel, der noch auf den Mindestabstand wartet.
+    @ObservationIgnored private var isUrgentUpdatePending = false
 
-    private static let activityUpdateInterval: Duration = .milliseconds(1_500)
+    private static let activityUpdateInterval: Duration = .seconds(2)
+    private static let backgroundActivityInterval: Duration = .milliseconds(2_500)
+    private static let urgentActivityInterval: Duration = .seconds(1)
+    /// Auch unveränderte Werte werden so oft erneuert, sonst gilt die Kachel als veraltet.
+    private static let activityKeepAlive: Duration = .seconds(10)
     /// Ohne neues Update gilt die Live Activity nach dieser Zeit als veraltet.
     private static let activityStaleInterval: TimeInterval = 15
 
@@ -688,10 +758,9 @@ final class TelemetryManager {
     private func activeProfileDidChange(switched: Bool) {
         let active = profile
         if switched, active.resetPeaksOnSwitch {
-            peaks.reset()
-            history.clear()
+            discardPeaks()
+            discardLiveValues()
             smoother = TelemetrySmoother()
-            current = nil
             alerts.stop()
             adapterState.clearDetection()
             obd2Source.resetDetection()
@@ -701,8 +770,8 @@ final class TelemetryManager {
         warningEvaluator = WarningEvaluator(limits: active.limits)
         warning = .none
         criticalMetrics = []
-        if isRunning, connection.isConnected, let current {
-            warning = warningEvaluator.evaluate(current)
+        if isRunning, connection.isConnected, let latest {
+            warning = warningEvaluator.evaluate(latest)
             criticalMetrics = warningEvaluator.criticalMetrics
         }
         scheduleActivityRefresh()
@@ -710,6 +779,20 @@ final class TelemetryManager {
 
     /// Teilt der Datenquelle mit, welche Werte gerade gebraucht werden.
     private func updatePolling() {
+        let needed = neededMetrics()
+        let active = profile
+        let isUrgent = logger.isRecording || accelerationTimer.isActive
+        obd2Source.setConfiguration(OBD2Configuration(
+            customPIDs: active.customPIDs,
+            preferCustomBoostPID: active.preferCustomBoostPID,
+            ambientFallbackBar: active.ambientPressureFallbackBar,
+            neededMetrics: needed,
+            prioritizeSpeed: isAccelerationScreenVisible && accelerationTimer.isActive,
+            cyclePause: isInBackground && !isUrgent ? Self.backgroundCyclePause : 0
+        ))
+    }
+
+    private func neededMetrics() -> Set<TelemetryMetric> {
         let active = profile
         let shown = config
         var needed = Set(shown.visibleMetrics)
@@ -734,6 +817,7 @@ final class TelemetryManager {
         if logger.isRecording {
             needed.formUnion(TelemetryMetric.bonusSensors)
             needed.formUnion(TelemetryMetric.addedInPhase6)
+            needed.formUnion(active.activeCustomPIDs.map(\.targetMetric))
             if !active.gearRatios.isEmpty { needed.insert(.gear) }
         }
         if needed.contains(.gear) || isCalibratingGears {
@@ -749,13 +833,17 @@ final class TelemetryManager {
         if isDiagnosticsScreenVisible {
             needed.insert(.rpm)
         }
-        obd2Source.setConfiguration(OBD2Configuration(
-            customPIDs: active.customPIDs,
-            preferCustomBoostPID: active.preferCustomBoostPID,
-            ambientFallbackBar: active.ambientPressureFallbackBar,
-            neededMetrics: needed,
-            prioritizeSpeed: isAccelerationScreenVisible && accelerationTimer.isActive
-        ))
+        return needed
+    }
+
+    /// Spalten, die eine neue Aufzeichnung neben den schon gelieferten Werten anlegt:
+    /// abgefragt und vom Auto gemeldet oder mit eigener Sonder-PID.
+    private func expectedRecordingMetrics() -> Set<TelemetryMetric> {
+        var expected = Set(profile.activeCustomPIDs.map(\.targetMetric))
+        if let supported = supportedMetrics {
+            expected.formUnion(supported)
+        }
+        return expected.intersection(neededMetrics())
     }
 
     // MARK: Aufzeichnung, Gang und Diagnose
@@ -824,7 +912,7 @@ final class TelemetryManager {
     }
 
     func clearTroubleCodes() async -> Result<DiagnosticOutcome, DiagnosticsError> {
-        guard canClearTroubleCodes else { return .failure(.notReady) }
+        guard canClearTroubleCodes, latest?.engineRPM == 0 else { return .failure(.notReady) }
         let result = await obd2Source.clearTroubleCodes()
         if case .success(let outcome) = result, case .cleared? = outcome.clearResult {
             Haptics.play(.success)
@@ -875,11 +963,46 @@ final class TelemetryManager {
     }
 
     private func vehicleIdentified(_ vin: String) {
-        guard let match = profileStore.profile(matchingVIN: vin), match.id != profileStore.activeID else {
+        guard let normalized = VehicleProfile.normalizedVIN(vin) else { return }
+        guard let match = profileStore.profile(matchingVIN: normalized) else {
+            // Nicht still beim letzten Fahrzeug bleiben: Das Cockpit fragt nach.
+            detectedVIN = dismissedVINs.contains(normalized) ? nil : normalized
             return
         }
+        detectedVIN = nil
+        guard match.id != profileStore.activeID else { return }
         profileStore.activate(match.id)
         showNotice(.vehicleDetected(match.name))
+    }
+
+    /// FIN für die Karte „Neues Auto erkannt“, `nil` sobald sie zugeordnet ist.
+    var unknownVIN: String? {
+        guard let detectedVIN, profileStore.profile(matchingVIN: detectedVIN) == nil else { return nil }
+        return detectedVIN
+    }
+
+    func dismissUnknownVehicle() {
+        if let detectedVIN { dismissedVINs.insert(detectedVIN) }
+        detectedVIN = nil
+    }
+
+    func useGuestForUnknownVehicle() {
+        dismissUnknownVehicle()
+        activateProfile(VehicleProfile.guestID)
+    }
+
+    func linkUnknownVehicleToActiveProfile() {
+        guard let vin = unknownVIN, !profileStore.isGuestActive else { return }
+        var updated = profile
+        updated.linkedVIN = vin
+        profileStore.update(updated)
+        detectedVIN = nil
+        Haptics.play(.success)
+    }
+
+    /// Speichert ein neu angelegtes Fahrzeug und macht es aktiv.
+    func addProfile(_ newProfile: VehicleProfile) {
+        activateProfile(profileStore.add(newProfile))
     }
 
     private func showNotice(_ text: L10n) {
@@ -969,9 +1092,8 @@ final class TelemetryManager {
     }
 
     private func clearMeasurements() {
-        current = nil
-        history.clear()
-        peaks.reset()
+        discardLiveValues()
+        discardPeaks()
         updateLiveActivity(force: true)
     }
 
@@ -1000,9 +1122,8 @@ final class TelemetryManager {
         gearEstimator.reset()
         alerts.stop()
         warningEvaluator = WarningEvaluator(limits: profile.limits)
-        history.clear()
         // Nur ein Aussetzer innerhalb dieser Sitzung lässt die Instrumente stehen.
-        current = nil
+        discardLiveValues()
         warning = .none
         criticalMetrics = []
         errorNotice = nil
@@ -1021,6 +1142,7 @@ final class TelemetryManager {
     }
 
     func stop() {
+        publishLiveValues(force: true)
         streamTask?.cancel()
         streamTask = nil
         isRunning = false
@@ -1035,19 +1157,21 @@ final class TelemetryManager {
     }
 
     func resetPeaks() {
-        peaks.reset()
-        if isRunning, let current {
-            peaks.include(current)
+        peakBuffer.reset()
+        if isRunning, let latest {
+            peakBuffer.include(latest)
         }
+        peaks = peakBuffer
         updateLiveActivity(force: true)
     }
 
     /// Setzt nur den Peak eines Instruments zurück.
     func resetPeak(_ metric: TelemetryMetric) {
-        peaks.reset(metric)
-        if isRunning, let current {
-            peaks.include(current, hold: config.peakHold.seconds)
+        peakBuffer.reset(metric)
+        if isRunning, let latest {
+            peakBuffer.include(latest, hold: config.peakHold.seconds)
         }
+        peaks = peakBuffer
         updateLiveActivity(force: true)
     }
 
@@ -1112,16 +1236,20 @@ final class TelemetryManager {
             at: raw.timestamp
         )
         // Protokolliert werden die ungeglätteten Werte.
-        logger.append(raw, profile: active.name, isSimulated: connection.isSimulated)
+        logger.append(raw, profile: active.name, isSimulated: connection.isSimulated) {
+            self.expectedRecordingMetrics()
+        }
 
         let smoothed = smoother.smooth(raw)
         let newWarning = warningEvaluator.evaluate(smoothed)
         let levelChanged = newWarning.level != warning.level
 
-        connection.isConnected = true
-        current = smoothed
-        peaks.include(smoothed, hold: config.peakHold.seconds)
-        history.append(smoothed)
+        let isFirstValue = latest == nil
+        if !connection.isConnected { connection.isConnected = true }
+        latest = smoothed
+        peakBuffer.include(smoothed, hold: config.peakHold.seconds)
+        historyBuffer.append(smoothed)
+        publishLiveValues(force: isFirstValue || levelChanged)
         alerts.evaluate(smoothed, limits: active.limits)
         if newWarning != warning {
             warning = newWarning
@@ -1129,8 +1257,9 @@ final class TelemetryManager {
         if warningEvaluator.criticalMetrics != criticalMetrics {
             criticalMetrics = warningEvaluator.criticalMetrics
         }
-        // Ein Wechsel der Warnstufe wartet nicht auf den nächsten Takt.
-        updateLiveActivity(force: levelChanged)
+        // Ein Wechsel der Warnstufe kommt früher, aber nie öfter als einmal je Sekunde.
+        if levelChanged { isUrgentUpdatePending = true }
+        updateLiveActivity()
     }
 
     // MARK: Live Activity
@@ -1152,6 +1281,7 @@ final class TelemetryManager {
             )
             attach(newActivity)
             lastActivityUpdate = .now
+            lastActivitySignature = nil
         } catch {
             errorNotice = .liveActivityFailed(error.localizedDescription)
         }
@@ -1169,17 +1299,28 @@ final class TelemetryManager {
         }
     }
 
-    /// Gedrosselt auf etwa ein Update alle 1,5 Sekunden, außer bei `force`.
+    /// Ohne `force` höchstens alle 2 s (Hintergrund 2,5 s) und nur bei sichtbarer
+    /// Änderung. `force` ist für Eingaben des Nutzers und Verbindungswechsel.
     private func updateLiveActivity(force: Bool = false) {
         guard let activity else { return }
 
         let now = ContinuousClock.now
-        if !force, let last = lastActivityUpdate, now - last < Self.activityUpdateInterval {
+        let elapsed = lastActivityUpdate.map { now - $0 }
+        if !force, let elapsed {
+            var minimum = isInBackground ? Self.backgroundActivityInterval : Self.activityUpdateInterval
+            if isUrgentUpdatePending { minimum = Self.urgentActivityInterval }
+            if elapsed < minimum { return }
+        }
+
+        let content = makeActivityContent()
+        let signature = Self.signature(of: content.state)
+        if !force, signature == lastActivitySignature, let elapsed, elapsed < Self.activityKeepAlive {
             return
         }
         lastActivityUpdate = now
+        lastActivitySignature = signature
+        isUrgentUpdatePending = false
 
-        let content = makeActivityContent()
         let previousUpdate = activityUpdateTask
         // Verkettet, damit Updates in der richtigen Reihenfolge ankommen.
         activityUpdateTask = Task {
@@ -1188,8 +1329,36 @@ final class TelemetryManager {
         }
     }
 
+    /// Der Zustand, auf die angezeigte Genauigkeit gerundet. Unsichtbares Zittern
+    /// der Werte löst damit kein Update aus.
+    private static func signature(
+        of state: CarTelemetryAttributes.ContentState
+    ) -> CarTelemetryAttributes.ContentState {
+        func round(_ value: Double?, _ step: Double) -> Double? {
+            value.map { ($0 / step).rounded() * step }
+        }
+        var result = state
+        result.boostPressure = round(state.boostPressure, 0.05)
+        result.peakBoostPressure = round(state.peakBoostPressure, 0.05)
+        result.oilPressure = round(state.oilPressure, 0.1)
+        result.oilTemperature = round(state.oilTemperature, 1)
+        result.coolantTemperature = round(state.coolantTemperature, 1)
+        result.transmissionTemperature = round(state.transmissionTemperature, 1)
+        result.intakeAirTemperature = round(state.intakeAirTemperature, 1)
+        result.ambientTemperature = round(state.ambientTemperature, 1)
+        result.engineRPM = state.engineRPM.map { ($0 / 50) * 50 }
+        result.batteryVoltage = round(state.batteryVoltage, 0.1)
+        result.speed = round(state.speed, 1)
+        result.engineLoad = round(state.engineLoad, 1)
+        result.railPressure = round(state.railPressure, 5)
+        result.massAirFlow = round(state.massAirFlow, 1)
+        result.throttlePosition = round(state.throttlePosition, 1)
+        result.timingAdvance = round(state.timingAdvance, 1)
+        return result
+    }
+
     private func makeActivityContent() -> ActivityContent<CarTelemetryAttributes.ContentState> {
-        let data = current ?? CarTelemetryData(
+        let data = latest ?? CarTelemetryData(
             timestamp: .now,
             boostPressure: nil,
             oilPressure: nil,
@@ -1201,7 +1370,7 @@ final class TelemetryManager {
         )
         let state = CarTelemetryAttributes.ContentState(
             data: data,
-            peakBoostPressure: peaks[.boost]?.maximum ?? data.boostPressure,
+            peakBoostPressure: peakBuffer[.boost]?.maximum ?? data.boostPressure,
             connection: connection,
             warning: warning,
             settings: displaySettings,
@@ -1254,6 +1423,7 @@ final class TelemetryManager {
         activityStateTask = nil
         activityUpdateTask = nil
         lastActivityUpdate = nil
+        lastActivitySignature = nil
         activity = nil
         isLiveActivityActive = false
         updatePolling()

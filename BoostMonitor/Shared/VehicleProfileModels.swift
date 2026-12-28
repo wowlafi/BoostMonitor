@@ -333,10 +333,15 @@ struct VehicleLimits: Codable, Hashable, Sendable {
 
 /// Ein Fahrzeug mit Skalen, Warnschwellen, Sonder-PIDs und optional eigenem Layout.
 struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
-    static let shortNameLength = 16
+    /// Höchstlänge des Kurznamens.
+    static let shortNameLength = 12
+    /// Feste Kennung des Gast-Modus. Er wird nie gespeichert.
+    static let guestID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 1))
 
     var id = UUID()
     var name = "Standard"
+    /// Optionaler Kurzname für Cockpit und CarPlay-Kachel.
+    var customShortName: String?
     var notes = ""
     var fuelType: FuelType = .gasoline
     var linkedVIN: String?
@@ -365,6 +370,11 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         return (theme, customAccentHexOverride ?? HexColor.defaultCustomHex)
     }
 
+    /// Sendbare, eingeschaltete Sonder-PIDs.
+    var activeCustomPIDs: [CustomPIDDefinition] {
+        customPIDs.filter { $0.isEnabled && $0.validationError == nil }
+    }
+
     static let defaultGearTolerancePercent = 12.0
     static let gearNumbers: ClosedRange<Int> = 1...8
 
@@ -377,9 +387,14 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         self.name = name
     }
 
-    /// Kurzname für die Live Activity.
+    /// Kurzname für Cockpit und Live Activity: der eigene, sonst der ganze Name,
+    /// wenn er passt, sonst das erste Wort.
     var shortName: String {
-        String(name.prefix(Self.shortNameLength))
+        let own = (customShortName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !own.isEmpty { return String(own.prefix(Self.shortNameLength)) }
+        if name.count <= Self.shortNameLength { return name }
+        let first = name.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? name
+        return String(first.prefix(Self.shortNameLength))
     }
 
     /// FIN in Vergleichsform, `nil` wenn keine oder keine gültige hinterlegt ist.
@@ -396,6 +411,8 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         result.name = trimmed.isEmpty ? tr(.vehicle) : String(trimmed.prefix(60))
         result.linkedVIN = Self.normalizedVIN(linkedVIN)
+        let short = (customShortName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        result.customShortName = short.isEmpty ? nil : String(short.prefix(Self.shortNameLength))
         result.scales = scales.sanitized()
         result.ambientPressureFallbackBar = ambientPressureFallbackBar.isFinite
             ? min(max(ambientPressureFallbackBar, 0.5), 1.15)
@@ -414,6 +431,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         case scales, limits, ambientPressureFallbackBar, preferCustomBoostPID, customPIDs
         case usesOwnLayout, layout, gearRatios, gearTolerancePercent
         case useCustomAccent, accentThemeOverride, customAccentHexOverride
+        case customShortName = "shortName"
     }
 
     /// Fehlende Einträge erhalten den Standard. Nur der Name ist Pflicht, damit
@@ -422,6 +440,7 @@ struct VehicleProfile: Codable, Identifiable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.init(name: try container.decode(String.self, forKey: .name))
         id = (try? container.decode(UUID.self, forKey: .id)) ?? id
+        customShortName = try? container.decodeIfPresent(String.self, forKey: .customShortName)
         notes = (try? container.decode(String.self, forKey: .notes)) ?? ""
         fuelType = (try? container.decode(FuelType.self, forKey: .fuelType)) ?? .other
         linkedVIN = try? container.decode(String.self, forKey: .linkedVIN)

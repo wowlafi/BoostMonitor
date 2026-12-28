@@ -239,13 +239,11 @@ private struct AnalogGauge: View {
                 if showPeak, let peak = reading.peak {
                     PeakMarker(fraction: scale.fraction(peak))
                         .fill(Theme.Colors.statusCaution)
-                        .animation(.easeOut(duration: 0.2), value: peak)
                 }
 
                 GaugeNeedle(fraction: scale.fraction(reading.value ?? scale.minimum))
                     .fill(accent)
                     .shadow(color: accent.opacity(0.8), radius: 4)
-                    .animation(.easeOut(duration: 0.18), value: reading.value)
 
                 Circle()
                     .fill(Theme.Colors.card)
@@ -467,7 +465,6 @@ private struct DigitalArcGauge: View {
                     ArcShape(fraction: scale.fraction(value))
                         .stroke(color, style: line)
                         .shadow(color: color.opacity(0.75), radius: 7)
-                        .animation(.easeOut(duration: 0.18), value: value)
                 }
 
                 if showPeak, let peak = reading.peak {
@@ -572,7 +569,6 @@ private struct LevelBar: View {
                 Capsule()
                     .fill(color)
                     .frame(width: proxy.size.width * fraction)
-                    .animation(.easeOut(duration: 0.18), value: fraction)
                 if let peakFraction {
                     Rectangle()
                         .fill(Theme.Colors.statusCaution)
