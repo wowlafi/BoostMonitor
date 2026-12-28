@@ -158,7 +158,8 @@ extension TelemetryManager {
         case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
              .timingAdvance, .ambientTemp, .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel,
              .catalystTemp, .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque,
-             .actualTorque:
+             .actualTorque, .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
             return []
         }
     }

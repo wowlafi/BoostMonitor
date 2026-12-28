@@ -252,6 +252,10 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// So viele Fehlversuche in Folge, dann gilt ein Einzelwert als ausgefallen.
     private static let itemFailureLimit = 5
     private static let vehicleSilenceLimit = 6
+    /// Antwortfrist während der Extra-Suche: 0x40 × 4 ms = 256 ms.
+    private static let scanTimeoutCommand = "ATST40"
+    /// Werkseinstellung des ELM327: 0x32 × 4 ms = 200 ms.
+    private static let defaultTimeoutCommand = "ATST32"
     private static let maximumBufferLength = 4_096
 
     let isSimulated = false
@@ -330,6 +334,14 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     /// Eine Anfrage läuft noch, dann wartet das Ende der Suche auf sie.
     private var isScanProbing = false
     private var isScanEndPending = false
+    /// Gerade gesetzter Sende-Header und Empfangsfilter der Suche, `nil` = Standard.
+    private var scanHeader: String?
+    private var scanFilter: String?
+    /// `true`, solange die kurze Antwortfrist `ATST` gelten kann.
+    private var isScanTimeoutShort = false
+
+    // Freeze-Frame
+    private var freezeFrameCompletion: ((Result<FreezeFrame, DiagnosticsError>) -> Void)?
 
     // Diagnose
     private var diagnosticsCompletion: ((Result<DiagnosticOutcome, DiagnosticsError>) -> Void)?
@@ -493,7 +505,8 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     }
 
     /// Sendet genau eine lesende Anfrage. `nil` bei `NO DATA`, Fehler, `7F` oder Zeitüberschreitung.
-    /// Ein umgeschalteter Header wird vor der Rückgabe wieder zurückgesetzt.
+    /// Header und Empfangsfilter bleiben für die nächste gleiche Anfrage stehen,
+    /// `endExtraScan()` setzt sie zurück.
     func probeExtra(command: String, canHeader: String?, responseHeader: String?) async -> [[UInt8]]? {
         await withCheckedContinuation { continuation in
             queue.async {
@@ -509,7 +522,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         }
     }
 
-    /// Setzt `ATSH`/`ATCRA` zurück und startet das Live-Polling wieder. Mehrfach aufrufbar.
+    /// Setzt `ATST`, `ATSH` und `ATCRA` zurück und startet das Live-Polling wieder. Mehrfach aufrufbar.
     func endExtraScan() {
         queue.async {
             guard self.isScanHolding, !self.isScanEnding else { return }
@@ -528,6 +541,13 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             queue.async {
                 continuation.resume(returning: self.protocolNumber == 6 || self.protocolNumber == 8)
             }
+        }
+    }
+
+    /// Vom Auto in den Bitmasken `0100` bis `0160` gemeldete Standard-PIDs.
+    func reportedStandardPIDs() async -> Set<UInt8> {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.supportedPIDs) }
         }
     }
 
@@ -553,46 +573,99 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
         }
 
-        guard let canHeader else {
-            request(then: done)
-            return
-        }
-        guard protocolNumber == 6 || protocolNumber == 8 else {
+        guard canHeader == nil || protocolNumber == 6 || protocolNumber == 8 else {
             done(nil)
             return
         }
-        func restore(_ payloads: [[UInt8]]?) {
-            restoreStandardHeader { done(payloads) }
+        selectScanHeader(canHeader, filter: canHeader == nil ? nil : responseHeader) { accepted in
+            if accepted {
+                request(then: done)
+            } else {
+                done(nil)
+            }
         }
-        sendExpectingOK("ATSH" + canHeader) { accepted in
-            guard accepted else {
-                restore(nil)
+    }
+
+    /// Schaltet Header und Empfangsfilter nur um, wenn sie sich wirklich ändern. Nach einem
+    /// abgelehnten Befehl gilt wieder der Standard und `completion` erhält `false`.
+    private func selectScanHeader(_ header: String?, filter: String?, completion: @escaping (Bool) -> Void) {
+        func reject() {
+            restoreStandardHeader {
+                self.scanHeader = nil
+                self.scanFilter = nil
+                completion(false)
+            }
+        }
+        func setFilter() {
+            guard scanFilter != filter, let filter else {
+                completion(true)
                 return
             }
-            guard let responseHeader else {
-                request(then: restore)
-                return
-            }
-            self.sendExpectingOK("ATCRA" + responseHeader) { accepted in
+            sendExpectingOK("ATCRA" + filter) { accepted in
                 guard accepted else {
-                    restore(nil)
+                    reject()
                     return
                 }
-                request(then: restore)
+                self.scanFilter = filter
+                completion(true)
             }
+        }
+        func setHeader() {
+            guard scanHeader != header, let header else {
+                setFilter()
+                return
+            }
+            sendExpectingOK("ATSH" + header) { accepted in
+                guard accepted else {
+                    reject()
+                    return
+                }
+                self.scanHeader = header
+                setFilter()
+            }
+        }
+
+        // Ein alter Filter würde die Antworten anderer Steuergeräte verschlucken.
+        guard (scanHeader != nil && header == nil) || (scanFilter != nil && filter == nil) else {
+            setHeader()
+            return
+        }
+        restoreStandardHeader {
+            self.scanHeader = nil
+            self.scanFilter = nil
+            setHeader()
         }
     }
 
     private func finishExtraScan() {
         let resume = {
+            self.scanHeader = nil
+            self.scanFilter = nil
             self.isScanHolding = false
             self.isScanEnding = false
             self.runCycle()
         }
-        if (6...9).contains(protocolNumber) {
-            restoreStandardHeader(completion: resume)
-        } else {
-            resume()
+        restoreDefaultTimeout {
+            if (6...9).contains(self.protocolNumber) {
+                self.restoreStandardHeader(completion: resume)
+            } else {
+                resume()
+            }
+        }
+    }
+
+    private func restoreDefaultTimeout(completion: @escaping () -> Void) {
+        guard isScanTimeoutShort else {
+            completion()
+            return
+        }
+        sendExpectingOK(Self.defaultTimeoutCommand) { accepted in
+            self.isScanTimeoutShort = false
+            if accepted {
+                completion()
+            } else {
+                self.resetAdapterSettings(completion: completion)
+            }
         }
     }
 
@@ -607,6 +680,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         isScanEnding = false
         isScanProbing = false
         isScanEndPending = false
+        scanHeader = nil
+        scanFilter = nil
+        isScanTimeoutShort = false
         start?.resume(returning: false)
         probe?.resume(returning: nil)
     }
@@ -647,6 +723,77 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         diagnosticsCompletion = nil
         isClearRequested = false
         completion?(result)
+    }
+
+    // MARK: Freeze-Frame
+
+    /// Liest Frame 00 aus Modus 02 genau einmal, zwischen zwei Durchläufen des Live-Betriebs.
+    func readFreezeFrame() async -> Result<FreezeFrame, DiagnosticsError> {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard self.state.phase == .live else {
+                    continuation.resume(returning: .failure(.notReady))
+                    return
+                }
+                guard self.freezeFrameCompletion == nil else {
+                    continuation.resume(returning: .failure(.busy))
+                    return
+                }
+                self.freezeFrameCompletion = { continuation.resume(returning: $0) }
+            }
+        }
+    }
+
+    private func finishFreezeFrame(_ result: Result<FreezeFrame, DiagnosticsError>) {
+        let completion = freezeFrameCompletion
+        freezeFrameCompletion = nil
+        completion?(result)
+    }
+
+    /// Fragt zuerst den auslösenden Code ab. Meldet das Auto dort 0000, gibt es keine
+    /// Aufnahme. Nach Zeitüberschreitung oder Busfehler wird nicht weiter gefragt.
+    private func readFreezeFrameEntries(completion: @escaping (FreezeFrame) -> Void) {
+        var frame = FreezeFrame()
+
+        func readNext(_ pids: [StandardPID]) {
+            guard let pid = pids.first else {
+                completion(frame)
+                return
+            }
+            sendRequest(OBD2HexParser.freezeFrameRequest(pid)) { response in
+                guard let response, !Self.isFailure(response) else {
+                    frame.didFail = true
+                    completion(frame)
+                    return
+                }
+                if case .data(let payloads) = response, let value = OBD2HexParser.value(of: pid, in: payloads) {
+                    frame.entries.append(FreezeFrame.Entry(pid: pid, value: value))
+                }
+                readNext(Array(pids.dropFirst()))
+            }
+        }
+
+        sendRequest(OBD2HexParser.freezeFrameCodeRequest) { response in
+            guard let response, !Self.isFailure(response) else {
+                frame.didFail = true
+                completion(frame)
+                return
+            }
+            if case .data(let payloads) = response {
+                frame.code = OBD2HexParser.freezeFrameCode(in: payloads)
+                if frame.code == nil {
+                    completion(frame)
+                    return
+                }
+            }
+            // Manche Autos kennen nur diese Abfrage nicht, die Messwerte aber schon.
+            readNext(OBD2HexParser.freezeFramePIDs)
+        }
+    }
+
+    private static func isFailure(_ response: OBD2Response) -> Bool {
+        if case .failure = response { return true }
+        return false
     }
 
     private func runDiagnosticsJob(completion: @escaping (DiagnosticOutcome) -> Void) {
@@ -920,6 +1067,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         headersMayBeActive = false
         abortExtraScan()
         finishDiagnostics(.failure(.interrupted))
+        finishFreezeFrame(.failure(.interrupted))
     }
 
     /// Nach einem Abbruch darf nichts vom vorigen Fahrzeug stehen bleiben.
@@ -1331,7 +1479,10 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
     private func standardPID(for metric: TelemetryMetric) -> StandardPID? {
         switch metric {
         case .boost: return .manifoldPressure
-        case .oilPressure, .transmissionTemp: return nil
+        // Abgaswerte nur über eine übernommene Sonder-PID, nie von selbst.
+        case .oilPressure, .transmissionTemp, .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure,
+             .dpfTemp, .dpfRegenDistance, .dpfRegenTime, .dpfRegenActive,
+             .exhaustGasTemp1, .exhaustGasTemp2: return nil
         case .oilTemp: return .oilTemperature
         case .coolantTemp: return .coolantTemperature
         case .rpm: return .engineRPM
@@ -1411,7 +1562,9 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
                 case .oilPressure, .oilTemp, .coolantTemp, .voltage, .transmissionTemp,
                      .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp,
                      .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
-                     .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
+                     .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque,
+                     .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+                     .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
                     slowItems.append(item)
                 }
             }
@@ -1496,6 +1649,7 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
         setPhase(.waitingForVehicle)
         abortExtraScan()
         finishDiagnostics(.failure(.interrupted))
+        finishFreezeFrame(.failure(.interrupted))
         values = [:]
         updateState { $0.isBoostAtSensorLimit = false }
         waitingSince = ProcessInfo.processInfo.systemUptime
@@ -1570,11 +1724,28 @@ final class OBD2BLEDataSource: NSObject, TelemetryDataSource, @unchecked Sendabl
             }
             return
         }
-        if let start = scanStart {
+        if freezeFrameCompletion != nil {
+            readFreezeFrameEntries { frame in
+                self.finishFreezeFrame(.success(frame))
+                self.schedule(after: 0.05) { self.runCycle() }
+            }
+            return
+        }
+        if scanStart != nil {
             // Keine nächste Runde: `finishExtraScan()` startet die Schleife wieder.
-            scanStart = nil
             isScanHolding = true
-            start.resume(returning: true)
+            isScanTimeoutShort = true
+            sendAdapterCommand(Self.scanTimeoutCommand) { reply in
+                // "?": Der Adapter kennt den Befehl nicht, dann gibt es nichts zurückzusetzen.
+                if case .text(let raw) = reply,
+                   OBD2HexParser.cleanedLines(raw, command: Self.scanTimeoutCommand).contains("?") {
+                    self.isScanTimeoutShort = false
+                }
+                // Bricht die Verbindung vorher ab, gibt `abortExtraScan()` den Aufruf frei.
+                let start = self.scanStart
+                self.scanStart = nil
+                start?.resume(returning: true)
+            }
             return
         }
         if isProtocolRequested {

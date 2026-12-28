@@ -102,6 +102,13 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         case .commandedLambda: return 0...2
         case .fuelRate: return 0...500
         case .demandTorque, .actualTorque: return -125...130
+        case .dpfSootMass: return 0...500
+        case .dpfLoadPercent: return 0...255
+        case .dpfDiffPressure: return -200...2_000
+        case .dpfTemp, .exhaustGasTemp1, .exhaustGasTemp2: return -40...1_600
+        case .dpfRegenDistance: return 0...100_000
+        case .dpfRegenTime: return 0...1_000_000
+        case .dpfRegenActive: return 0...1
         }
     }
 
@@ -112,9 +119,20 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         if normalizedCommand == "0170" {
             guard bytes.count >= 5, bytes[0] & 0x02 != 0 else { return nil }
         }
-        guard case .success(let value) = FormulaEvaluator.evaluate(formula, bytes: bytes),
+        if let layout = FlaggedPIDLayout.layout(for: normalizedCommand),
+           !layout.accepts(bytes, formula: formula) { return nil }
+        guard case .success(let value) = evaluate(bytes),
               plausibleRange.contains(value) else { return nil }
         return value
+    }
+
+    /// Reines Formel-Ergebnis ohne Plausibilitätsprüfung.
+    func evaluate(_ bytes: [UInt8]) -> Result<Double, FormulaError> {
+        let signed = FlaggedPIDLayout.layout(for: normalizedCommand)?.signedHighByte
+        let values = bytes.enumerated().map { index, byte in
+            index == signed ? Double(Int8(bitPattern: byte)) : Double(byte)
+        }
+        return FormulaEvaluator.evaluate(formula, values: values)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -145,6 +163,42 @@ struct CustomPIDDefinition: Codable, Hashable, Identifiable, Sendable {
         pollingIntervalSeconds = interval.isFinite ? min(max(interval, 0.2), 60) : Self.defaultInterval
         unitConversionNote = (try? container.decode(String.self, forKey: .unitConversionNote)) ?? ""
         isAbsolutePressure = (try? container.decode(Bool.self, forKey: .isAbsolutePressure)) ?? false
+    }
+}
+
+// MARK: - Standard-PIDs mit Gültigkeits-Byte
+
+/// Mehrteilige Standard-Antworten nach SAE J1979: Byte A meldet je Sensor ein Bit,
+/// dahinter folgen 16-Bit-Werte. Gilt nur bei exakt passender Länge.
+struct FlaggedPIDLayout: Sendable {
+    /// Datenbytes hinter Modus und PID.
+    let byteCount: Int
+    /// Gültigkeits-Bit in Byte A zu den Formel-Buchstaben, die davon abhängen.
+    let flags: [Character: UInt8]
+    /// Stelle des High-Bytes eines vorzeichenbehafteten Werts.
+    var signedHighByte: Int?
+
+    private static let pairFlags: [Character: UInt8] = ["B": 0x01, "C": 0x01, "D": 0x02, "E": 0x02]
+
+    private static let layouts: [String: FlaggedPIDLayout] = [
+        // Abgastemperatur Bank 1 und 2: B, C = Sensor 1 und D, E = Sensor 2.
+        "0178": FlaggedPIDLayout(byteCount: 9, flags: pairFlags),
+        "0179": FlaggedPIDLayout(byteCount: 9, flags: pairFlags),
+        // DPF Bank 1: B, C = Differenzdruck (mit Vorzeichen) und D, E = Druck am Eingang.
+        "017A": FlaggedPIDLayout(byteCount: 7, flags: pairFlags, signedHighByte: 1),
+        // DPF Bank 1: B, C = Temperatur am Eingang und D, E = am Ausgang.
+        "017C": FlaggedPIDLayout(byteCount: 9, flags: pairFlags)
+    ]
+
+    static func layout(for command: String) -> FlaggedPIDLayout? { layouts[command] }
+
+    /// Vollständige Antwort, und jeder in der Formel benutzte Sensor ist vorhanden.
+    func accepts(_ bytes: [UInt8], formula: String) -> Bool {
+        guard bytes.count == byteCount, let support = bytes.first else { return false }
+        return formula.uppercased().allSatisfy { letter in
+            guard let flag = flags[letter] else { return true }
+            return support & flag != 0
+        }
     }
 }
 
@@ -572,7 +626,9 @@ extension VehicleProfile {
         case .transmissionTemp: return s.transmissionTempMinC...s.transmissionTempMaxC
         case .gear, .massAirFlow, .throttlePosition, .timingAdvance, .ambientTemp,
              .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
-             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
+             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque,
+             .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
             return metric.valueRange
         }
     }

@@ -68,6 +68,18 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
     let plausibleRange: ClosedRange<Double>
     var noteKey: L10n? = nil
     var expectedByteCount = 1
+    /// Modelljahre, für die der Code belegt ist. `nil` = keine Einschränkung bekannt.
+    var modelYearRange: ClosedRange<Int>? = nil
+    /// Aus einer Community-Sammlung, noch an keinem eigenen Fahrzeug bestätigt.
+    var isCommunityUnverified: Bool = false
+    /// Herkunft für „Info & Lizenzen“, zum Beispiel "OBDb (CC BY-SA 4.0)".
+    var sourceAttribution: String? = nil
+
+    /// PID, deren Bit in der Bitmaske `0160` stehen muss. `nil` = immer ausprobieren.
+    var requiredSupportedPID: UInt8? {
+        guard FlaggedPIDLayout.layout(for: command) != nil else { return nil }
+        return UInt8(command.suffix(2), radix: 16)
+    }
 
     /// Herstellerspezifische Abfragen sollte der Fahrer kurz gegenprüfen.
     var isManufacturerSpecific: Bool { command.hasPrefix("22") }
@@ -111,6 +123,9 @@ struct ExtraPIDTemplate: Identifiable, Sendable {
 enum PIDTemplateCatalog {
     private static let allBrands = Set(VehicleBrandGroup.allCases)
 
+    /// Ohne den Rohwert 0 (-40 °C), er steht für "kein Sensor".
+    private static let exhaustTemperatures: ClosedRange<Double> = -39...1_300
+
     static let templates: [ExtraPIDTemplate] = [
         // Standard erweitert, für alle Marken.
         ExtraPIDTemplate(
@@ -124,6 +139,44 @@ enum PIDTemplateCatalog {
             titleKey: .extraBoostExtended, command: "0170",
             formula: "(256*D+E)*0.03125/100", unit: "bar", isAbsolutePressure: true,
             plausibleRange: 0.5...4.5, expectedByteCount: 5
+        ),
+        // Abgas und Partikelfilter nach SAE J1979. 018B fehlt bewusst, die Belegung ist
+        // je Hersteller uneinheitlich.
+        ExtraPIDTemplate(
+            id: "std-egt1-s1", brandGroups: allBrands, targetMetric: .exhaustGasTemp1,
+            titleKey: .extraEGT(bank: 1, sensor: 1), command: "0178",
+            formula: "(256*B+C)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
+        ),
+        ExtraPIDTemplate(
+            id: "std-egt1-s2", brandGroups: allBrands, targetMetric: .exhaustGasTemp1,
+            titleKey: .extraEGT(bank: 1, sensor: 2), command: "0178",
+            formula: "(256*D+E)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
+        ),
+        ExtraPIDTemplate(
+            id: "std-egt2-s1", brandGroups: allBrands, targetMetric: .exhaustGasTemp2,
+            titleKey: .extraEGT(bank: 2, sensor: 1), command: "0179",
+            formula: "(256*B+C)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
+        ),
+        ExtraPIDTemplate(
+            id: "std-egt2-s2", brandGroups: allBrands, targetMetric: .exhaustGasTemp2,
+            titleKey: .extraEGT(bank: 2, sensor: 2), command: "0179",
+            formula: "(256*D+E)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
+        ),
+        // 017A: 0,01 kPa je Bit mit Vorzeichen, das sind 0,1 hPa.
+        ExtraPIDTemplate(
+            id: "std-dpf-pressure", brandGroups: allBrands, targetMetric: .dpfDiffPressure,
+            titleKey: .extraDPFPressure, command: "017A",
+            formula: "(256*B+C)/10", unit: "hPa", plausibleRange: -100...1_500, expectedByteCount: 7
+        ),
+        ExtraPIDTemplate(
+            id: "std-dpf-temp-in", brandGroups: allBrands, targetMetric: .dpfTemp,
+            titleKey: .extraDPFTempInlet, command: "017C",
+            formula: "(256*B+C)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
+        ),
+        ExtraPIDTemplate(
+            id: "std-dpf-temp-out", brandGroups: allBrands, targetMetric: .dpfTemp,
+            titleKey: .extraDPFTempOutlet, command: "017C",
+            formula: "(256*D+E)/10-40", unit: "°C", plausibleRange: exhaustTemperatures, expectedByteCount: 9
         ),
         // VAG-Kandidaten, gelten nur bei plausibler Antwort als Treffer.
         ExtraPIDTemplate(
@@ -148,6 +201,21 @@ enum PIDTemplateCatalog {
 
     static func templates(for brand: VehicleBrandGroup) -> [ExtraPIDTemplate] {
         templates.filter { $0.brandGroups.contains(brand) }
+    }
+
+    /// Gleiche Header stehen hintereinander, damit der Adapter selten umschalten muss.
+    /// Vorlagen ohne Header kommen zuerst, innerhalb einer Gruppe bleibt die Reihenfolge.
+    static func groupedByHeader(_ templates: [ExtraPIDTemplate]) -> [ExtraPIDTemplate] {
+        templates.enumerated().sorted { first, second in
+            let a = (first.element.canHeader ?? "", first.element.responseHeader ?? "", first.offset)
+            let b = (second.element.canHeader ?? "", second.element.responseHeader ?? "", second.offset)
+            return a < b
+        }.map(\.element)
+    }
+
+    /// Alle genannten Quellen für „Info & Lizenzen“.
+    static var sourceAttributions: [String] {
+        Set(templates.compactMap(\.sourceAttribution)).sorted()
     }
 
     /// Ob es für diese Marke eigene Herstellercodes gibt.

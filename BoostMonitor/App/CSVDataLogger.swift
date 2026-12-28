@@ -60,7 +60,16 @@ enum CSVLogFormat {
         ("commanded_lambda", .commandedLambda, 3),
         ("fuel_rate_L_h", .fuelRate, 2),
         ("demand_torque_pct", .demandTorque, 0),
-        ("actual_torque_pct", .actualTorque, 0)
+        ("actual_torque_pct", .actualTorque, 0),
+        ("dpf_soot_mass_g", .dpfSootMass, 2),
+        ("dpf_load_pct", .dpfLoadPercent, 1),
+        ("dpf_diff_pressure_hPa", .dpfDiffPressure, 1),
+        ("dpf_temp_C", .dpfTemp, 1),
+        ("dpf_regen_distance_km", .dpfRegenDistance, 0),
+        ("dpf_regen_time_min", .dpfRegenTime, 0),
+        ("dpf_regen_active", .dpfRegenActive, 0),
+        ("egt_b1_C", .exhaustGasTemp1, 1),
+        ("egt_b2_C", .exhaustGasTemp2, 1)
     ]
 
     /// Lesbarer Name zu einer Spaltenüberschrift, unbekannte bleiben wie sie sind.

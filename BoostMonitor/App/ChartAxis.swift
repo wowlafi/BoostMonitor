@@ -43,6 +43,8 @@ enum ChartAxisMath {
             return TelemetryMetric.gearText(value)
         case .runTime:
             return TelemetryMetric.durationText(value)
+        case .dpfRegenActive:
+            return TelemetryMetric.switchText(value, language: language)
         case .rpm:
             // Ohne Tausenderpunkt, "3.450" läse sich wie eine Kommazahl.
             let text = String(format: "%.0f", value)

@@ -7,6 +7,7 @@ struct ExtraSensorScanView: View {
     @State private var scanner = ExtraSensorScanner()
     /// Von Hand gewählte Marke, `nil` = aus der FIN übernehmen.
     @State private var chosenBrand: VehicleBrandGroup?
+    @State private var checksAll = false
 
     private var accent: Color { manager.config.accentColor }
 
@@ -68,14 +69,24 @@ struct ExtraSensorScanView: View {
             .pickerStyle(.menu)
             .disabled(scanner.isRunning)
 
+            Toggle(isOn: $checksAll) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr(.extrasCheckAll))
+                    Text(tr(.extrasCheckAllHint))
+                        .dashFont(12)
+                        .foregroundStyle(Theme.Colors.textSecondary)
+                }
+            }
+            .disabled(scanner.isRunning)
+
             if scanner.isRunning, scanner.outcome != .cancelled {
-                ProgressView(value: Double(scanner.checked), total: Double(max(scanner.total, 1)))
+                ProgressView(value: Double(scanner.checked + scanner.skipped), total: Double(max(scanner.total, 1)))
                 Button(tr(.cancel), role: .cancel) {
                     scanner.cancel()
                 }
             } else {
                 Button {
-                    scanner.start(manager: manager, brand: brand)
+                    scanner.start(manager: manager, brand: brand, checksAll: checksAll)
                 } label: {
                     Label(tr(.extrasStart), systemImage: "sparkle.magnifyingglass")
                 }
@@ -94,7 +105,9 @@ struct ExtraSensorScanView: View {
 
     private var statusText: String {
         switch scanner.outcome {
-        case .finished: return tr(.extrasSummary(scanner.checked, scanner.hits.count))
+        case .finished:
+            let summary = tr(.extrasSummary(scanner.checked, scanner.hits.count))
+            return scanner.skipped == 0 ? summary : summary + " · " + tr(.extrasSkipped(scanner.skipped))
         case .cancelled: return tr(.extrasCancelled)
         case .interrupted: return tr(.extrasInterrupted)
         case .notReady: return tr(.extrasNeedsConnection)
@@ -147,7 +160,7 @@ struct ExtraSensorScanView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(tr(hit.template.titleKey))
                         .foregroundStyle(Theme.Colors.textPrimary)
-                    if let note = note(for: hit.template) {
+                    ForEach(notes(for: hit.template), id: \.self) { note in
                         Text(note)
                             .dashFont(12)
                             .foregroundStyle(Theme.Colors.textSecondary)
@@ -163,9 +176,21 @@ struct ExtraSensorScanView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func note(for template: ExtraPIDTemplate) -> String? {
-        if let key = template.noteKey { return tr(key) }
-        return template.isManufacturerSpecific ? tr(.extrasCheckValue) : nil
+    private func notes(for template: ExtraPIDTemplate) -> [String] {
+        var result: [String] = []
+        if let key = template.noteKey { result.append(tr(key)) }
+        if template.isCommunityUnverified {
+            result.append(tr(.extrasCommunity))
+        } else if template.noteKey == nil, template.isManufacturerSpecific {
+            result.append(tr(.extrasCheckValue))
+        }
+        if let years = template.modelYearRange {
+            result.append(tr(.extrasModelYears(years.lowerBound, years.upperBound)))
+        }
+        if let source = template.sourceAttribution {
+            result.append(tr(.extrasSource(source)))
+        }
+        return result
     }
 
     /// Ruhige Hinweise nach der Suche.

@@ -39,26 +39,27 @@ struct FormulaEvaluator {
     private static let variableNames: [Character] = ["A", "B", "C", "D", "E"]
 
     private let characters: [Character]
-    private let bytes: [UInt8]
+    private let values: [Double]
     /// Nur beim Prüfen der Schreibweise: Variablen gelten als 1, Division durch 0 ist erlaubt.
     private let isSyntaxCheck: Bool
     private var position = 0
     private var depth = 0
 
-    private init(formula: String, bytes: [UInt8], isSyntaxCheck: Bool) {
+    private init(formula: String, values: [Double], isSyntaxCheck: Bool) {
         characters = Array(formula.uppercased().filter { !$0.isWhitespace })
-        self.bytes = bytes
+        self.values = values
         self.isSyntaxCheck = isSyntaxCheck
     }
 
-    static func evaluate(_ formula: String, bytes: [UInt8]) -> Result<Double, FormulaError> {
-        var evaluator = FormulaEvaluator(formula: formula, bytes: bytes, isSyntaxCheck: false)
+    /// `values` sind die Datenbytes `A`, `B`, … als Zahlen.
+    static func evaluate(_ formula: String, values: [Double]) -> Result<Double, FormulaError> {
+        var evaluator = FormulaEvaluator(formula: formula, values: values, isSyntaxCheck: false)
         return evaluator.run()
     }
 
     /// `nil`, wenn die Schreibweise stimmt.
     static func syntaxError(in formula: String) -> FormulaError? {
-        var evaluator = FormulaEvaluator(formula: formula, bytes: [], isSyntaxCheck: true)
+        var evaluator = FormulaEvaluator(formula: formula, values: [], isSyntaxCheck: true)
         switch evaluator.run() {
         case .success: return nil
         case .failure(let error): return error
@@ -139,8 +140,8 @@ struct FormulaEvaluator {
         if let index = Self.variableNames.firstIndex(of: symbol) {
             position += 1
             if isSyntaxCheck { return 1 }
-            guard bytes.indices.contains(index) else { throw FormulaError.missingByte(String(symbol)) }
-            return Double(bytes[index])
+            guard values.indices.contains(index) else { throw FormulaError.missingByte(String(symbol)) }
+            return values[index]
         }
         return try number()
     }

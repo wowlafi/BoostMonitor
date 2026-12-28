@@ -503,7 +503,7 @@ struct VehicleProfileEditorView: View {
 
     private var carPlaySection: some View {
         Section(tr(.carPlayChoice)) {
-            ForEach(layoutConfig.metricOrder.filter { !TelemetryMetric.addedInPhase6.contains($0) }) { metric in
+            ForEach(layoutConfig.metricOrder.filter { !TelemetryMetric.notInLiveActivity.contains($0) }) { metric in
                 carPlayRow(metric)
             }
         }
@@ -624,7 +624,7 @@ private struct CustomPIDEditorView: View {
             hexField(tr(.formulaField), text: $definition.formula)
             Picker(tr(.minimumBytes), selection: byteCount) {
                 Text(tr(.anyCount)).tag(0)
-                ForEach(1...8, id: \.self) { count in
+                ForEach(1...16, id: \.self) { count in
                     Text("\(count)").tag(count)
                 }
             }
@@ -657,10 +657,12 @@ private struct CustomPIDEditorView: View {
         if let expected = definition.expectedByteCount, bytes.count < expected {
             return tr(.tooFewBytes)
         }
-        switch FormulaEvaluator.evaluate(definition.formula, bytes: bytes) {
+        switch definition.evaluate(bytes) {
         case .success(let value):
             let target = definition.targetMetric
-            let text = "\(TelemetryMetric.format(value, digits: 2)) \(target.unit)"
+            let text = target == .dpfRegenActive
+                ? target.formattedValue(value)
+                : "\(TelemetryMetric.format(value, digits: 2)) \(target.unit)"
             return definition.plausibleRange.contains(value) ? text : "\(text) (\(tr(.implausible)))"
         case .failure(let error):
             return error.message
