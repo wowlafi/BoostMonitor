@@ -175,7 +175,9 @@ enum OBD2HexParser {
         }
 
         let prefix = [mode + 0x40] + requestBytes.dropFirst()
-        let payloads = messages(in: lines).compactMap { payload(in: $0, prefix: prefix) }
+        let isStrict = FlaggedPIDLayout.layout(for: compact(request)) != nil
+        let assembled = isStrict ? completeMessages(in: lines) : messages(in: lines)
+        let payloads = assembled.compactMap { payload(in: $0, prefix: prefix) }
         // Verwertbare Daten gewinnen, auch wenn ein zweites Steuergerät `NO DATA` meldet.
         if !payloads.isEmpty { return .data(payloads) }
 
@@ -186,7 +188,40 @@ enum OBD2HexParser {
         }
         if lines.contains(where: { $0.hasPrefix("7F") }) { return .rejected }
         if lines.contains("?") { return .unknownCommand }
+        // Die Antwort gehört zur Anfrage, ist aber lückenhaft: sofort verwerfen, nicht warten.
+        if isStrict, messages(in: lines).contains(where: { payload(in: $0, prefix: prefix) != nil }) {
+            return .failure("INCOMPLETE")
+        }
         return .unrelated
+    }
+
+    /// Wie `messages(in:)`, aber mehrzeilige Antworten zählen nur mit angekündigter Länge,
+    /// lückenloser Zeilenfolge und allen Bytes. Sobald etwas durcheinander ist, zum Beispiel
+    /// bei zwei gleichzeitig antwortenden Steuergeräten, wird die mehrzeilige Antwort verworfen.
+    private static func completeMessages(in lines: [String]) -> [String] {
+        var single: [String] = []
+        var multiline = ""
+        var length: Int?
+        var lineCount = 0
+        var nextIndex = 0
+
+        for line in lines {
+            if let colon = line.firstIndex(of: ":"), line.distance(from: line.startIndex, to: colon) == 1 {
+                // Vor jeder Folgezeile sind genau 6 + 7 · n Bytes da, sonst ging etwas verloren.
+                let isGapless = lineCount == 0 || multiline.count == 12 + 14 * (lineCount - 1)
+                guard line.first?.hexDigitValue == nextIndex, isGapless else { return single }
+                multiline += line[line.index(after: colon)...]
+                lineCount += 1
+                nextIndex = lineCount % 16
+            } else if line.count == 3, let announced = Int(line, radix: 16) {
+                guard length == nil else { return single }
+                length = announced
+            } else {
+                single.append(line)
+            }
+        }
+        guard let length, multiline.count >= length * 2 else { return single }
+        return single + [String(multiline.prefix(length * 2))]
     }
 
     /// Erkennt verspätete Fahrzeugdaten, die nicht zu einem AT-Befehl gehören.
@@ -471,6 +506,47 @@ extension OBD2HexParser {
         default: letter = "U"
         }
         return letter + String(format: "%X%X%02X", Int((high >> 4) & 0x03), Int(high & 0x0F), Int(low))
+    }
+}
+
+// MARK: - Freeze-Frame (Modus 02, nur lesend)
+
+/// Momentaufnahme, die das Steuergerät beim Auftreten eines Fehlers gespeichert hat.
+struct FreezeFrame: Equatable, Sendable {
+    struct Entry: Equatable, Sendable {
+        let pid: StandardPID
+        /// In der Einheit von `StandardPID.decode(_:)`.
+        let value: Double
+    }
+
+    /// Fehlercode, der die Aufnahme ausgelöst hat.
+    var code: String?
+    var entries: [Entry] = []
+    /// Zeitüberschreitung oder Busfehler, das ist kein `NO DATA`.
+    var didFail = false
+
+    var isEmpty: Bool { code == nil && entries.isEmpty }
+}
+
+extension OBD2HexParser {
+    static let freezeFramePIDs: [StandardPID] = [
+        .engineLoad, .coolantTemperature, .manifoldPressure, .engineRPM, .vehicleSpeed, .intakeAirTemperature
+    ]
+
+    /// Fehlercode zur Aufnahme (PID 02) in Frame 00.
+    static let freezeFrameCodeRequest = "020200"
+
+    /// Zum Beispiel "020500" für Kühlwasser in Frame 00.
+    static func freezeFrameRequest(_ pid: StandardPID) -> String {
+        String(format: "02%02X00", Int(pid.rawValue))
+    }
+
+    /// Der auslösende Code. `nil`, wenn kein Steuergerät eine Aufnahme gespeichert hat (0000).
+    static func freezeFrameCode(in payloads: [[UInt8]]) -> String? {
+        payloads.lazy
+            .filter { $0.count >= 2 && ($0[0] != 0 || $0[1] != 0) }
+            .map { troubleCode($0[0], $0[1]) }
+            .first
     }
 }
 

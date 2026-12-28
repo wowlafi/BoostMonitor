@@ -364,6 +364,9 @@ final class TelemetryManager {
     // Zustand für die Oberfläche
     private(set) var current: CarTelemetryData?
     private(set) var peaks = TelemetryPeaks()
+    /// Kleinste und größte Werte der laufenden Sitzung, unabhängig vom Peak-Hold-Timer.
+    /// Nur im Arbeitsspeicher und höchstens einmal je Sekunde erneuert.
+    private(set) var sessionRange = TelemetryPeaks()
     private(set) var connection = TelemetryConnection.disconnected
     private(set) var warning = TelemetryWarning.none
     /// Alle gerade kritischen Größen, für das Warnbanner.
@@ -549,6 +552,11 @@ final class TelemetryManager {
             current = latest
             if peaks != peakBuffer { peaks = peakBuffer }
         }
+        if !isInBackground,
+           force || lastSessionRangePublish.map({ now - $0 >= Self.sessionRangeInterval }) ?? true {
+            lastSessionRangePublish = now
+            if sessionRange != sessionRangeBuffer { sessionRange = sessionRangeBuffer }
+        }
         // Die Diagramme werden nur versorgt, solange man sie sieht.
         guard !isInBackground, isChartsScreenVisible else { return }
         if force || lastHistoryPublish.map({ now - $0 >= Self.historyInterval }) ?? true {
@@ -587,6 +595,22 @@ final class TelemetryManager {
         peaks.reset()
     }
 
+    /// Neue Sitzung: Fahrzeugwechsel, Trennung oder Wechsel der Quelle.
+    private func discardSessionRange() {
+        sessionRangeBuffer.reset()
+        sessionRange.reset()
+        lastSessionRangePublish = nil
+    }
+
+    /// Beginnt auf Wunsch neu, ab dem aktuellen Messwert.
+    func resetSessionRange() {
+        discardSessionRange()
+        if isRunning, connection.isConnected, let latest {
+            sessionRangeBuffer.include(latest)
+        }
+        sessionRange = sessionRangeBuffer
+    }
+
     /// Simulation oder echter OBD2-Adapter.
     var dataSourceMode: DataSourceMode = TelemetryManager.loadDataSourceMode() {
         didSet {
@@ -615,6 +639,8 @@ final class TelemetryManager {
     // Neuzeichnen aller Ansichten aus.
     @ObservationIgnored private var latest: CarTelemetryData?
     @ObservationIgnored private var peakBuffer = TelemetryPeaks()
+    @ObservationIgnored private var sessionRangeBuffer = TelemetryPeaks()
+    @ObservationIgnored private var lastSessionRangePublish: ContinuousClock.Instant?
     @ObservationIgnored private var historyBuffer = TelemetryHistory()
     @ObservationIgnored private var lastPublish: ContinuousClock.Instant?
     @ObservationIgnored private var lastHistoryPublish: ContinuousClock.Instant?
@@ -630,6 +656,7 @@ final class TelemetryManager {
     private static let uiInterval: Duration = .milliseconds(45)
     private static let backgroundUIInterval: Duration = .seconds(1)
     private static let historyInterval: Duration = .seconds(1)
+    private static let sessionRangeInterval: Duration = .seconds(1)
     /// Pause zwischen zwei Abfrage-Durchläufen im Hintergrund.
     private static let backgroundCyclePause: TimeInterval = 0.25
 
@@ -812,6 +839,10 @@ final class TelemetryManager {
     /// Übernimmt Änderungen am aktiven Profil. `switched` beim Wechsel des Fahrzeugs.
     private func activeProfileDidChange(switched: Bool) {
         let active = profile
+        if switched {
+            // Die bisherigen Werte gehören zum vorigen Auto.
+            discardSessionRange()
+        }
         if switched, active.resetPeaksOnSwitch {
             discardPeaks()
             discardLiveValues()
@@ -939,6 +970,10 @@ final class TelemetryManager {
         obd2Source.endExtraScan()
     }
 
+    func reportedStandardPIDs() async -> Set<UInt8> {
+        await obd2Source.reportedStandardPIDs()
+    }
+
     func supportsElevenBitHeaders() async -> Bool {
         await obd2Source.supportsElevenBitHeaders()
     }
@@ -1010,6 +1045,12 @@ final class TelemetryManager {
     func readDiagnostics() async -> Result<DiagnosticOutcome, DiagnosticsError> {
         guard dataSourceMode == .obd2, isRunning else { return .failure(.notReady) }
         return await obd2Source.readDiagnostics()
+    }
+
+    /// Freeze-Frame aus Modus 02, rein lesend.
+    func readFreezeFrame() async -> Result<FreezeFrame, DiagnosticsError> {
+        guard dataSourceMode == .obd2, isRunning else { return .failure(.notReady) }
+        return await obd2Source.readFreezeFrame()
     }
 
     /// Modus 04 nur mit echtem Adapter und stehendem Motor.
@@ -1230,6 +1271,7 @@ final class TelemetryManager {
         warningEvaluator = WarningEvaluator(limits: profile.limits)
         // Nur ein Aussetzer innerhalb dieser Sitzung lässt die Instrumente stehen.
         discardLiveValues()
+        discardSessionRange()
         warning = .none
         criticalMetrics = []
         errorNotice = nil
@@ -1253,6 +1295,7 @@ final class TelemetryManager {
         streamTask = nil
         isRunning = false
         connection = .disconnected
+        discardSessionRange()
         accelerationTimer.reset()
         simulatedRun = nil
         warning = .none
@@ -1299,6 +1342,7 @@ final class TelemetryManager {
         case .disconnected(let reason):
             accelerationTimer.interrupt()
             connection.isConnected = false
+            discardSessionRange()
             warning = .none
             criticalMetrics = []
             gearEstimator.reset()
@@ -1354,6 +1398,7 @@ final class TelemetryManager {
         if !connection.isConnected { connection.isConnected = true }
         latest = smoothed
         peakBuffer.include(smoothed, hold: config.peakHold.seconds)
+        sessionRangeBuffer.include(smoothed)
         historyBuffer.append(smoothed)
         publishLiveValues(force: isFirstValue || levelChanged)
         alerts.evaluate(smoothed, limits: active.limits)

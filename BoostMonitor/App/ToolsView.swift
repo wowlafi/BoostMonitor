@@ -20,6 +20,8 @@ struct ToolsView: View {
                 }
                 .listRowBackground(Theme.Colors.card)
 
+                SessionRangeSection()
+
                 Section(tr(.data)) {
                     link(
                         tr(.toolRecording),
@@ -72,6 +74,82 @@ struct ToolsView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Min / Max der Sitzung
+
+/// Eigene View, damit neue Messwerte nicht die ganze Liste neu aufbauen. Die Werte
+/// liegen nur im Arbeitsspeicher.
+private struct SessionRangeSection: View {
+    @Environment(TelemetryManager.self) private var manager
+    @State private var isOpen = false
+
+    private static let metrics: [TelemetryMetric] = [
+        .voltage, .boost, .coolantTemp, .oilTemp, .oilPressure, .transmissionTemp, .intakeTemp, .rpm,
+        .dpfTemp, .dpfDiffPressure, .exhaustGasTemp1, .exhaustGasTemp2
+    ]
+
+    var body: some View {
+        Section {
+            DisclosureGroup(isExpanded: $isOpen.animation(.easeInOut(duration: 0.25))) {
+                content
+            } label: {
+                Label(tr(.sessionRange), systemImage: "arrow.up.and.down")
+            }
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let range = manager.sessionRange
+        let shown = Self.metrics.filter { range[$0] != nil }
+
+        if shown.isEmpty {
+            Text(tr(.sessionRangeEmpty))
+                .foregroundStyle(Theme.Colors.textSecondary)
+        } else {
+            Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 8) {
+                GridRow {
+                    Text("")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Min")
+                    Text("Max")
+                }
+                .dashFont(12)
+                .foregroundStyle(Theme.Colors.textSecondary)
+                ForEach(shown) { metric in
+                    if let peak = range[metric] {
+                        row(metric, peak: peak)
+                    }
+                }
+            }
+            Button(tr(.sessionRangeReset), systemImage: "arrow.counterclockwise") {
+                manager.resetSessionRange()
+            }
+        }
+        Text(tr(.sessionRangeHint))
+            .dashFont(12)
+            .foregroundStyle(Theme.Colors.textSecondary)
+    }
+
+    private func row(_ metric: TelemetryMetric, peak: TelemetryPeak) -> some View {
+        let settings = manager.displaySettings
+
+        return GridRow {
+            Text("\(metric.title) (\(settings.unitSymbol(for: metric)))")
+                .dashFont(13)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(settings.formattedValue(peak.minimum, for: metric))
+                .dashFont(16, .value)
+            Text(settings.formattedValue(peak.maximum, for: metric))
+                .dashFont(16, .value)
+        }
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 }
 

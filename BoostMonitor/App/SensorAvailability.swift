@@ -10,8 +10,10 @@ enum SensorState: Equatable, Sendable {
 }
 
 enum SensorAvailability {
-    /// Ohne Standard-PID im OBD2.
-    static let withoutStandardPID: Set<TelemetryMetric> = [.oilPressure, .transmissionTemp]
+    /// Werden nie von selbst abgefragt, sondern nur über eine Sonder-PID. Die Abgaswerte
+    /// legt der Extra-Scanner an.
+    static let withoutStandardPID: Set<TelemetryMetric> = TelemetryMetric.exhaustSensors
+        .union([.oilPressure, .transmissionTemp])
 
     /// `supported` ist `nil`, solange noch kein Auto erkannt wurde.
     static func state(

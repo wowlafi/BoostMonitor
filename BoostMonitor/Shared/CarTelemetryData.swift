@@ -67,6 +67,24 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var demandTorque: Double? = nil
     /// Ist-Drehmoment in Prozent.
     var actualTorque: Double? = nil
+    /// DPF-Rußmasse in Gramm.
+    var dpfSootMass: Double? = nil
+    /// DPF-Beladung in Prozent.
+    var dpfLoadPercent: Double? = nil
+    /// DPF-Differenzdruck in hPa.
+    var dpfDiffPressure: Double? = nil
+    /// DPF-Temperatur in °C.
+    var dpfTemperature: Double? = nil
+    /// Strecke seit der letzten Regeneration in km.
+    var dpfRegenDistance: Double? = nil
+    /// Zeit seit der letzten Regeneration in Minuten.
+    var dpfRegenTime: Double? = nil
+    /// 1 während einer Regeneration, sonst 0.
+    var dpfRegenActive: Double? = nil
+    /// Abgastemperatur Bank 1 in °C.
+    var exhaustGasTemperature1: Double? = nil
+    /// Abgastemperatur Bank 2 in °C.
+    var exhaustGasTemperature2: Double? = nil
     /// Letzter `010D`-Messpunkt für den Beschleunigungs-Timer.
     var speedSample: SpeedSample? = nil
 
@@ -99,6 +117,15 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .fuelRate: return fuelRate
             case .demandTorque: return demandTorque
             case .actualTorque: return actualTorque
+            case .dpfSootMass: return dpfSootMass
+            case .dpfLoadPercent: return dpfLoadPercent
+            case .dpfDiffPressure: return dpfDiffPressure
+            case .dpfTemp: return dpfTemperature
+            case .dpfRegenDistance: return dpfRegenDistance
+            case .dpfRegenTime: return dpfRegenTime
+            case .dpfRegenActive: return dpfRegenActive
+            case .exhaustGasTemp1: return exhaustGasTemperature1
+            case .exhaustGasTemp2: return exhaustGasTemperature2
             }
         }
         set {
@@ -129,6 +156,15 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .fuelRate: fuelRate = newValue
             case .demandTorque: demandTorque = newValue
             case .actualTorque: actualTorque = newValue
+            case .dpfSootMass: dpfSootMass = newValue
+            case .dpfLoadPercent: dpfLoadPercent = newValue
+            case .dpfDiffPressure: dpfDiffPressure = newValue
+            case .dpfTemp: dpfTemperature = newValue
+            case .dpfRegenDistance: dpfRegenDistance = newValue
+            case .dpfRegenTime: dpfRegenTime = newValue
+            case .dpfRegenActive: dpfRegenActive = newValue
+            case .exhaustGasTemp1: exhaustGasTemperature1 = newValue
+            case .exhaustGasTemp2: exhaustGasTemperature2 = newValue
             }
         }
     }

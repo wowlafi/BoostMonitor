@@ -171,7 +171,9 @@ extension CarTelemetryAttributes.ContentState {
         case .ambientTemp: return ambientTemperature
         // Diese Werte reisen bewusst nicht in der Live Activity mit.
         case .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel, .catalystTemp,
-             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque:
+             .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque,
+             .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
             return nil
         }
     }

@@ -118,6 +118,7 @@ extension L10n {
 extension L10n {
     static let groupEngine = L10n("Motor & Ladedruck", "Engine & boost")
     static let groupTemperatures = L10n("Temperaturen", "Temperatures")
+    static let groupExhaust = L10n("Abgas & Partikelfilter", "Exhaust & particulate filter")
     static let groupMixture = L10n("Gemisch & Elektrik", "Mixture & electrics")
     static let groupPerformance = L10n("Performance & Diagnose", "Performance & diagnostics")
     static let layoutClassic = L10n("Klassisch (2 Instrumente)", "Classic (2 gauges)")
@@ -162,6 +163,15 @@ extension L10n {
         case .fuelRate: english = "Fuel rate"
         case .demandTorque: english = "Demand torque"
         case .actualTorque: english = "Actual torque"
+        case .dpfSootMass: english = "DPF soot mass"
+        case .dpfLoadPercent: english = "DPF load"
+        case .dpfDiffPressure: english = "DPF differential pressure"
+        case .dpfTemp: english = "DPF temperature"
+        case .dpfRegenDistance: english = "Distance since regeneration"
+        case .dpfRegenTime: english = "Time since regeneration"
+        case .dpfRegenActive: english = "DPF regeneration active"
+        case .exhaustGasTemp1: english = "Exhaust gas temperature bank 1"
+        case .exhaustGasTemp2: english = "Exhaust gas temperature bank 2"
         }
         return L10n(metric.spec.title, english)
     }
@@ -195,6 +205,15 @@ extension L10n {
         case .fuelRate: english = "RATE"
         case .demandTorque: english = "TQ DEM"
         case .actualTorque: english = "TQ ACT"
+        case .dpfSootMass: english = "SOOT"
+        case .dpfLoadPercent: english = "DPF %"
+        case .dpfDiffPressure: english = "DPF Δp"
+        case .dpfTemp: english = "DPF T"
+        case .dpfRegenDistance: english = "REG km"
+        case .dpfRegenTime: english = "REG min"
+        case .dpfRegenActive: english = "REGEN"
+        case .exhaustGasTemp1: english = "EGT 1"
+        case .exhaustGasTemp2: english = "EGT 2"
         }
         return L10n(metric.spec.shortLabel, english)
     }
@@ -365,6 +384,7 @@ extension L10n {
     static let mil = L10n("Motorkontrollleuchte", "Check engine light")
     static let milOn = L10n("AN", "ON")
     static let off = L10n("Aus", "Off")
+    static let stateOn = L10n("An", "On")
     static let codeCountECU = L10n("Anzahl laut Motorsteuergerät", "Count reported by engine ECU")
     static let noAnswerLower = L10n("keine Antwort", "no response")
     static let sinceClear = L10n("Seit Fehlerlöschen", "Since codes cleared")
@@ -398,6 +418,12 @@ extension L10n {
     static let queryProtocol = L10n("Protokoll neu abfragen (ATDP)", "Query protocol again (ATDP)")
     static let noTraffic = L10n("Noch keine Kommunikation.", "No communication yet.")
     static let copied = L10n("Kopiert", "Copied")
+    static let freezeRead = L10n("Freeze-Frame auslesen (Mode 02)", "Read freeze frame (mode 02)")
+    static let freezeFooter = L10n("Momentaufnahme, die das Motorsteuergerät beim Auftreten eines Fehlers gespeichert hat (Frame 00). Wird nur gelesen, die Live-Werte laufen danach weiter.", "Snapshot the engine control unit stored when a fault occurred (frame 00). Read-only, live values continue afterwards.")
+    static let freezeNone = L10n("Keine Freeze-Frame-Daten gespeichert", "No freeze frame data stored")
+    static let freezeNoAnswer = L10n("Keine Antwort auf die Freeze-Frame-Abfrage. Bitte erneut versuchen.", "No response to the freeze frame request. Please try again.")
+    static let freezeCode = L10n("Auslösender Fehlercode", "Triggering fault code")
+    static let freezeManifold = L10n("Saugrohrdruck (absolut)", "Manifold pressure (absolute)")
     static let copyClipboard = L10n("In Zwischenablage kopieren", "Copy to clipboard")
     static let clearTrace = L10n("Leeren", "Clear")
 }
@@ -510,6 +536,10 @@ extension L10n {
     static let toolRecording = L10n("Aufzeichnung & Logs", "Recording & logs")
     static let recordingActive = L10n("Aufnahme läuft", "Recording")
     static let toolRecordingSubtitle = L10n("CSV aufnehmen, ansehen und teilen", "Record, view and share CSV")
+    static let sessionRange = L10n("Min / Max (Sitzung)", "Min / max (session)")
+    static let sessionRangeEmpty = L10n("Noch keine Werte in dieser Sitzung.", "No values in this session yet.")
+    static let sessionRangeReset = L10n("Min / Max zurücksetzen", "Reset min / max")
+    static let sessionRangeHint = L10n("Nur im Arbeitsspeicher. Fahrzeugwechsel oder Trennen setzt die Werte zurück.", "Memory only. Switching vehicles or disconnecting resets the values.")
     static let adapterDiagnostics = L10n("Adapter-Diagnose", "Adapter diagnostics")
     static let adapterDiagnosticsSubtitle = L10n("Abfragerate, Protokoll, Rohdaten (nur im Speicher)", "Polling rate, protocol, raw data (memory only)")
     static let expert = L10n("Experte / Tuner", "Expert / tuner")
@@ -527,6 +557,11 @@ extension L10n {
     static let sectionAlerts = L10n("Warnschwellen, Ton & Haptik", "Thresholds, sound & haptics")
     static let sectionRecording = L10n("Aufzeichnung & CSV", "Recording & CSV")
     static let sectionSystem = L10n("System & Automation", "System & automation")
+    static let sectionInfo = L10n("Info & Lizenzen", "Info & licenses")
+    static let appVersion = L10n("App-Version", "App version")
+    static let dataSources = L10n("Datenquellen", "Data sources")
+    static let standardSource = L10n("Standard-Messwerte und Diagnose nach SAE J1979", "Standard values and diagnostics according to SAE J1979")
+    static let obdbPending = L10n("OBDb (CC BY-SA 4.0): noch keine Daten enthalten", "OBDb (CC BY-SA 4.0): no data included yet")
     static let settings = L10n("Einstellungen", "Settings")
     static let searchPrompt = L10n("Einstellung oder Sensor suchen", "Search setting or sensor")
     static let expandAll = L10n("Alle aufklappen", "Expand all")
@@ -727,7 +762,7 @@ extension L10n {
     static let anyCount = L10n("egal", "any")
     static let conversionNote = L10n("Notiz zur Umrechnung", "Conversion note")
     static let formula = L10n("Formel", "Formula")
-    static let formulaHint = L10n("Erlaubt sind A, B, C, D, E, Zahlen, + - * / und Klammern. Das Ergebnis muss in bar, °C, U/min, km/h, % oder V sein.", "Allowed: A, B, C, D, E, numbers, + - * / and parentheses. The result must be in bar, °C, RPM, km/h, % or V.")
+    static let formulaHint = L10n("Erlaubt sind A, B, C, D, E, Zahlen, + - * / und Klammern. Das Ergebnis muss in der Einheit des Zielwerts sein, zum Beispiel bar, °C, U/min, km/h, %, V, g, hPa, km oder min.", "Allowed: A, B, C, D, E, numbers, + - * / and parentheses. The result must be in the unit of the target value, for example bar, °C, RPM, km/h, %, V, g, hPa, km or min.")
     static let sampleBytes = L10n("Beispiel-Bytes, z. B. 0A 28", "Sample bytes, e.g. 0A 28")
     static let result = L10n("Ergebnis", "Result")
     static let formulaTester = L10n("Live-Formel-Tester", "Live formula tester")
@@ -818,6 +853,12 @@ extension L10n {
     static let extrasCheckValue = L10n("Kurz auf Plausibilität prüfen", "Briefly check that it is plausible")
     static let extrasMoreCodes = L10n("Weitere markenspezifische Codes können über „Experte / Tuner“ oder ein JSON-Profil ergänzt werden.", "More brand-specific codes can be added via “Expert / tuner” or a JSON profile.")
     static let extrasNoBoost = L10n("Kein erweiterter Ladedruck gefunden. Eigene Codes: „Experte / Tuner“ im Fahrzeug-Profil.", "No extended boost found. Own codes: “Expert / tuner” in the vehicle profile.")
+    static let extrasCheckAll = L10n("Alle prüfen", "Check all")
+    static let extrasCheckAllHint = L10n("Aus: Nach dem ersten Treffer je Messwert werden Ersatz-Vorlagen übersprungen.", "Off: after the first match per value, alternative templates are skipped.")
+    static func extrasSkipped(_ count: Int) -> L10n { L10n("\(count) übersprungen", "\(count) skipped") }
+    static let extrasCommunity = L10n("Community-Vorlage — bitte kurz prüfen", "Community template — please check briefly")
+    static func extrasModelYears(_ first: Int, _ last: Int) -> L10n { L10n("Modelljahre \(first)–\(last)", "Model years \(first)–\(last)") }
+    static func extrasSource(_ name: String) -> L10n { L10n("Quelle: \(name)", "Source: \(name)") }
     static let extrasAdopt = L10n("Ausgewählte übernehmen", "Add selected")
     static func extrasSavedTo(_ name: String) -> L10n { L10n("Wird im Profil „\(name)“ gespeichert.", "Saved to the profile “\(name)”.") }
     static let extraOilTemp = L10n("Motoröltemperatur (Standard)", "Engine oil temperature (standard)")
@@ -825,6 +866,10 @@ extension L10n {
     static let extraOilTempVAG1 = L10n("Motoröltemperatur (VAG 11BE)", "Engine oil temperature (VAG 11BE)")
     static let extraOilTempVAG2 = L10n("Motoröltemperatur (VAG 11BD)", "Engine oil temperature (VAG 11BD)")
     static let extraDSGTemp = L10n("DSG-Öltemperatur", "DSG oil temperature")
+    static func extraEGT(bank: Int, sensor: Int) -> L10n { L10n("Abgastemperatur Bank \(bank) (Sensor \(sensor))", "Exhaust gas temperature bank \(bank) (sensor \(sensor))") }
+    static let extraDPFPressure = L10n("DPF-Differenzdruck (Standard)", "DPF differential pressure (standard)")
+    static let extraDPFTempInlet = L10n("DPF-Temperatur (Eingang)", "DPF temperature (inlet)")
+    static let extraDPFTempOutlet = L10n("DPF-Temperatur (Ausgang)", "DPF temperature (outlet)")
     static let extraNoteDashOil = L10n("Bitte kurz gegen Tacho-Öltemp prüfen", "Please compare with the oil temperature in the dashboard")
     static let extraNoteDSG = L10n("Nur bei passendem DSG — kurz prüfen", "Only with a matching DSG — please check")
 }

@@ -569,6 +569,7 @@ struct DisplaySettings: Codable, Hashable, Sendable {
         language: AppLanguage = LanguageCenter.shared.language
     ) -> String {
         if metric == .gear { return TelemetryMetric.gearText(value) }
+        if metric == .dpfRegenActive { return TelemetryMetric.switchText(value, language: language) }
         if metric == .runTime { return TelemetryMetric.durationText(value) }
         return TelemetryMetric.format(
             converted(value, for: metric),

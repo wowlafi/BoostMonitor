@@ -109,7 +109,9 @@ struct ChartsView: View {
         case .speed, .engineLoad, .railPressure, .gear, .massAirFlow, .throttlePosition,
              .timingAdvance, .ambientTemp, .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel,
              .catalystTemp, .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque,
-             .actualTorque: return nil
+             .actualTorque, .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
+            return nil
         }
     }
 

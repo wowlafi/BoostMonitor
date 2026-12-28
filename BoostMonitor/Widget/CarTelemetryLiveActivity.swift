@@ -336,7 +336,7 @@ private struct LockScreenView: View {
         // Weitere Werte nur, wenn sie wirklich geliefert werden.
         let others = TelemetryMetric.allCases.filter {
             !chosen.contains($0) && !TelemetryMetric.addedInPhase5.contains($0)
-                && !TelemetryMetric.addedInPhase6.contains($0)
+                && !TelemetryMetric.notInLiveActivity.contains($0)
                 && display.state.value(for: $0) != nil
         }
         let shown = Array((chosen + others).prefix(6))

@@ -12,6 +12,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
     case alerts
     case recording
     case system
+    case info
 
     var id: String { rawValue }
 
@@ -25,6 +26,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .alerts: return tr(.sectionAlerts)
         case .recording: return tr(.sectionRecording)
         case .system: return tr(.sectionSystem)
+        case .info: return tr(.sectionInfo)
         }
     }
 
@@ -38,6 +40,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .alerts: return "bell.badge"
         case .recording: return "record.circle"
         case .system: return "gearshape.2"
+        case .info: return "info.circle"
         }
     }
 }
@@ -80,6 +83,8 @@ private enum Keywords {
     static let autoConnect = "adapter automatisch verbinden auto connect automatically"
     static let reset = "design layout zurücksetzen reset"
 
+    static let info = "info lizenzen version datenquellen obdb licenses data sources about"
+
     static let status = "quelle simulation adapter verbindung status fahrzeug profil live activity carplay source connection vehicle profile"
 
     static func all(for section: SettingsSection) -> String {
@@ -93,6 +98,7 @@ private enum Keywords {
         case .alerts: rows = [thresholds, sound]
         case .recording: rows = [diagnostics, recording, dialect]
         case .system: rows = [language, awake, autoStart, autoConnect, reset]
+        case .info: rows = [info]
         }
         return rows.joined(separator: " ")
     }
@@ -211,7 +217,7 @@ struct SettingsView: View {
         switch section {
         case .connection: return manager.adapterState.sensors.contains { matches($0.title) || matches($0.requestText) }
         case .layout: return TelemetryMetric.allCases.contains(where: matchesMetric)
-        case .vehicle, .design, .carPlay, .alerts, .recording, .system: return false
+        case .vehicle, .design, .carPlay, .alerts, .recording, .system, .info: return false
         }
     }
 
@@ -295,6 +301,7 @@ struct SettingsView: View {
         case .alerts: alertContent
         case .recording: recordingContent
         case .system: systemContent
+        case .info: infoContent
         }
     }
 
@@ -325,6 +332,8 @@ struct SettingsView: View {
             return csvDialect == .german ? tr(.csvShortGerman) : "CSV international"
         case .system:
             return autoStartActivity ? tr(.autoStartOn) : tr(.autoStartOff)
+        case .info:
+            return "V\(Self.appVersion)"
         }
     }
 
@@ -1091,6 +1100,32 @@ struct SettingsView: View {
             Text(tr(.resetKeeps))
                 .dashFont(12)
                 .foregroundStyle(Theme.Colors.textSecondary)
+        }
+    }
+
+    // MARK: 9. Info und Lizenzen
+
+    private static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–"
+    private static let buildNumber = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "–"
+
+    @ViewBuilder
+    private var infoContent: some View {
+        let sources = PIDTemplateCatalog.sourceAttributions
+
+        LabeledContent(tr(.appVersion), value: "\(Self.appVersion) (\(Self.buildNumber))")
+        VStack(alignment: .leading, spacing: 4) {
+            Text(tr(.dataSources))
+            Group {
+                Text(tr(.standardSource))
+                if sources.isEmpty {
+                    Text(tr(.obdbPending))
+                }
+                ForEach(sources, id: \.self) { source in
+                    Text(source)
+                }
+            }
+            .dashFont(12)
+            .foregroundStyle(Theme.Colors.textSecondary)
         }
     }
 

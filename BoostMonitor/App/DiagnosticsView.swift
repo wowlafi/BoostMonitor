@@ -83,6 +83,9 @@ struct DiagnosticsView: View {
     @State private var failure: DiagnosticsError?
     @State private var clearResult: ClearCodesResult?
     @State private var isBusy = false
+    @State private var freezeFrame: FreezeFrame?
+    @State private var freezeFailure: DiagnosticsError?
+    @State private var isReadingFreezeFrame = false
     @State private var isAskingToClear = false
     @State private var isAskingAgain = false
     @State private var openCards: Set<String> = []
@@ -90,11 +93,11 @@ struct DiagnosticsView: View {
     private var accent: Color { manager.config.accentColor }
 
     private var canRead: Bool {
-        manager.dataSourceMode == .obd2 && manager.adapterState.phase == .live && !isBusy
+        manager.dataSourceMode == .obd2 && manager.adapterState.phase == .live && !isBusy && !isReadingFreezeFrame
     }
 
     private var canClear: Bool {
-        manager.canClearTroubleCodes && !isBusy
+        manager.canClearTroubleCodes && !isBusy && !isReadingFreezeFrame
     }
 
     var body: some View {
@@ -105,12 +108,17 @@ struct DiagnosticsView: View {
                 ForEach(report.ecus) { ecu in
                     ecuSection(ecu)
                 }
+            }
+            freezeFrameSection
+            if let report {
                 readinessSection(report)
             }
             clearSection
         }
         .dashFont(16)
         .scrollContentBackground(.hidden)
+        // Platz für die durchscheinende Tab-Leiste, damit sie nichts verdeckt.
+        .safeAreaPadding(.bottom, 72)
         .background(Theme.Colors.background)
         .navigationTitle(tr(.diagTitle))
         .navigationBarTitleDisplayMode(.inline)
@@ -224,6 +232,84 @@ struct DiagnosticsView: View {
             }
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    // MARK: Freeze-Frame
+
+    private var freezeFrameSection: some View {
+        Section {
+            Button {
+                readFreezeFrame()
+            } label: {
+                HStack {
+                    Label(tr(.freezeRead), systemImage: "camera.metering.center.weighted")
+                    Spacer()
+                    if isReadingFreezeFrame { ProgressView() }
+                }
+            }
+            .disabled(!canRead)
+            if let freezeFrame {
+                if let code = freezeFrame.code {
+                    VStack(alignment: .leading, spacing: 3) {
+                        LabeledContent(tr(.freezeCode)) {
+                            Text(code)
+                                .dashFont(18, .value)
+                                .foregroundStyle(accent)
+                        }
+                        note(TroubleCodeCatalog.description(for: code))
+                    }
+                }
+                ForEach(freezeFrame.entries, id: \.pid) { entry in
+                    LabeledContent(title(of: entry), value: valueText(of: entry))
+                }
+                if freezeFrame.didFail {
+                    note(tr(.freezeNoAnswer))
+                } else if freezeFrame.isEmpty {
+                    note(tr(.freezeNone))
+                }
+            }
+            if let freezeFailure {
+                note(freezeFailure.message)
+            }
+        } footer: {
+            Text(tr(.freezeFooter))
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    private func metric(of pid: StandardPID) -> TelemetryMetric? {
+        switch pid {
+        case .engineLoad: return .engineLoad
+        case .coolantTemperature: return .coolantTemp
+        case .engineRPM: return .rpm
+        case .vehicleSpeed: return .speed
+        case .intakeAirTemperature: return .intakeTemp
+        default: return nil
+        }
+    }
+
+    private func title(of entry: FreezeFrame.Entry) -> String {
+        metric(of: entry.pid)?.title ?? tr(.freezeManifold)
+    }
+
+    /// Der Saugrohrdruck ist absolut, darum ohne die Umrechnung des Ladedrucks.
+    private func valueText(of entry: FreezeFrame.Entry) -> String {
+        metric(of: entry.pid).map { manager.displaySettings.formatted(entry.value, for: $0) }
+            ?? "\(TelemetryMetric.format(entry.value, digits: 0)) kPa"
+    }
+
+    private func readFreezeFrame() {
+        isReadingFreezeFrame = true
+        freezeFailure = nil
+        freezeFrame = nil
+        Task { @MainActor in
+            let result = await manager.readFreezeFrame()
+            isReadingFreezeFrame = false
+            switch result {
+            case .success(let frame): freezeFrame = frame
+            case .failure(let error): freezeFailure = error
+            }
+        }
     }
 
     private func note(_ text: String) -> some View {
@@ -344,6 +430,9 @@ struct DiagnosticsView: View {
             clearResult = .engineNotStopped
             return
         }
+        // Modus 04 löscht auch die Momentaufnahme.
+        freezeFrame = nil
+        freezeFailure = nil
         perform { await manager.clearTroubleCodes() }
     }
 

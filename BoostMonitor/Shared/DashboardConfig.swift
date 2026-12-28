@@ -82,6 +82,18 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     case fuelRate
     case demandTorque
     case actualTorque
+    case dpfSootMass
+    case dpfLoadPercent
+    /// Basiseinheit hPa.
+    case dpfDiffPressure
+    case dpfTemp
+    case dpfRegenDistance
+    /// Minuten seit der letzten Regeneration.
+    case dpfRegenTime
+    /// 0 = aus, 1 = an.
+    case dpfRegenActive
+    case exhaustGasTemp1
+    case exhaustGasTemp2
 
     /// In Phase 4.5 neu. Sie sind zunächst ausgeblendet, damit bestehende Layouts gleich bleiben.
     static let addedInPhase45: Set<TelemetryMetric> = [.speed, .engineLoad, .railPressure, .transmissionTemp]
@@ -94,7 +106,7 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
     /// Alle nachträglich ergänzten Werte. Gespeicherte Layouts, die sie noch nicht kennen,
     /// blenden sie aus.
     static var addedLater: Set<TelemetryMetric> {
-        addedInPhase45.union(addedInPhase5).union(addedInPhase6)
+        addedInPhase45.union(addedInPhase5).union(addedInPhase6).union(exhaustSensors)
     }
 
     /// Weitere einfache Standard-PIDs aus Phase 6. Sie sind zunächst ausgeblendet und
@@ -104,9 +116,19 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque, .actualTorque
     ]
 
+    /// Partikelfilter und Abgastemperaturen. Sie sind zunächst ausgeblendet und werden nur
+    /// über eine Sonder-PID abgefragt, die der Extra-Scanner oder der Editor anlegt.
+    static let exhaustSensors: Set<TelemetryMetric> = [
+        .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+        .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2
+    ]
+
+    /// Reisen nicht in der Live Activity mit, damit deren Datenpaket klein bleibt.
+    static let notInLiveActivity: Set<TelemetryMetric> = addedInPhase6.union(exhaustSensors)
+
     /// Werte, die für die CarPlay-Kachel wählbar sind.
     static var carPlayCapable: [TelemetryMetric] {
-        allCases.filter { !addedInPhase6.contains($0) }
+        allCases.filter { !notInLiveActivity.contains($0) }
     }
 
     /// Die vier zusätzlichen Standard-PIDs.
@@ -325,6 +347,78 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
                 alternateScale: nil,
                 smoothingWindow: 2
             )
+        case .dpfSootMass:
+            return MetricSpec(
+                title: "DPF-Rußmasse", shortLabel: "RUSS", symbolName: "smoke",
+                unit: "g", kind: .plain, fractionDigits: 1,
+                scale: MetricScale(0, 60, step: 10, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .dpfLoadPercent:
+            return MetricSpec(
+                title: "DPF-Beladung", shortLabel: "DPF %", symbolName: "smoke.fill",
+                unit: "%", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 100, step: 20, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .dpfDiffPressure:
+            return MetricSpec(
+                title: "DPF-Differenzdruck", shortLabel: "DPF Δp", symbolName: "arrow.left.and.right",
+                unit: "hPa", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 500, step: 100, minor: 5),
+                alternateScale: nil,
+                smoothingWindow: 2
+            )
+        case .dpfTemp:
+            return MetricSpec(
+                title: "DPF-Temperatur", shortLabel: "DPF T", symbolName: "thermometer.high",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(0, 800, step: 200, minor: 4),
+                alternateScale: MetricScale(0, 1_500, step: 300, minor: 3),
+                smoothingWindow: 2
+            )
+        case .dpfRegenDistance:
+            return MetricSpec(
+                title: "Strecke seit Regeneration", shortLabel: "REG km", symbolName: "road.lanes",
+                unit: "km", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 1_000, step: 200, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .dpfRegenTime:
+            return MetricSpec(
+                title: "Zeit seit Regeneration", shortLabel: "REG min", symbolName: "clock.arrow.circlepath",
+                unit: "min", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 1_000, step: 200, minor: 4),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .dpfRegenActive:
+            return MetricSpec(
+                title: "DPF-Regeneration aktiv", shortLabel: "REGEN", symbolName: "arrow.triangle.2.circlepath",
+                unit: "", kind: .plain, fractionDigits: 0,
+                scale: MetricScale(0, 1, step: 1, minor: 1),
+                alternateScale: nil,
+                smoothingWindow: 1
+            )
+        case .exhaustGasTemp1:
+            return MetricSpec(
+                title: "Abgastemperatur Bank 1", shortLabel: "EGT 1", symbolName: "flame.fill",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(0, 1_000, step: 200, minor: 4),
+                alternateScale: MetricScale(0, 1_800, step: 300, minor: 3),
+                smoothingWindow: 2
+            )
+        case .exhaustGasTemp2:
+            return MetricSpec(
+                title: "Abgastemperatur Bank 2", shortLabel: "EGT 2", symbolName: "flame.fill",
+                unit: "°C", kind: .temperature, fractionDigits: 0,
+                scale: MetricScale(0, 1_000, step: 200, minor: 4),
+                alternateScale: MetricScale(0, 1_800, step: 300, minor: 3),
+                smoothingWindow: 2
+            )
         }
     }
 
@@ -345,6 +439,7 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         switch self {
         case .gear: return Self.gearText(value)
         case .runTime: return Self.durationText(value)
+        case .dpfRegenActive: return Self.switchText(value)
         default: return Self.format(value, digits: fractionDigits)
         }
     }
@@ -354,6 +449,11 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
         guard seconds.isFinite, seconds >= 0, seconds < 1_000_000 else { return "––" }
         let total = Int(seconds.rounded())
         return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    /// "An" oder "Aus" für Schaltzustände.
+    static func switchText(_ value: Double, language: AppLanguage = LanguageCenter.shared.language) -> String {
+        (value >= 0.5 ? L10n.stateOn : L10n.off).text(language)
     }
 
     /// "N" für den Leerlauf, sonst die Gangnummer.
@@ -389,6 +489,7 @@ enum TelemetryMetric: String, CaseIterable, Codable, Hashable, Identifiable, Sen
 enum MetricGroup: String, CaseIterable, Identifiable, Sendable {
     case engine
     case temperatures
+    case exhaust
     case mixtureElectrics
     case performance
 
@@ -398,6 +499,7 @@ enum MetricGroup: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .engine: return tr(.groupEngine)
         case .temperatures: return tr(.groupTemperatures)
+        case .exhaust: return tr(.groupExhaust)
         case .mixtureElectrics: return tr(.groupMixture)
         case .performance: return tr(.groupPerformance)
         }
@@ -412,6 +514,9 @@ extension TelemetryMetric {
             return .engine
         case .oilTemp, .coolantTemp, .intakeTemp, .transmissionTemp, .ambientTemp, .catalystTemp:
             return .temperatures
+        case .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
+            return .exhaust
         case .voltage, .moduleVoltage, .shortFuelTrim, .longFuelTrim, .commandedLambda, .timingAdvance:
             return .mixtureElectrics
         case .runTime, .fuelLevel, .fuelRate, .demandTorque, .actualTorque:
@@ -709,7 +814,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
         var tile = carPlayMetrics.filter { !dead.contains($0) }
         for metric in result.visibleMetrics
         where tile.count < Self.carPlayMetricLimits.lowerBound && !tile.contains(metric)
-            && !dead.contains(metric) && !TelemetryMetric.addedInPhase6.contains(metric) {
+            && !dead.contains(metric) && !TelemetryMetric.notInLiveActivity.contains(metric) {
             tile.append(metric)
         }
         if tile.count >= Self.carPlayMetricLimits.lowerBound {
@@ -820,7 +925,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
 
     /// Belegt einen Platz der Kachel neu. Ist der Wert schon gewählt, tauschen beide.
     mutating func setCarPlayMetric(_ metric: TelemetryMetric, at index: Int) {
-        guard carPlayMetrics.indices.contains(index), !TelemetryMetric.addedInPhase6.contains(metric) else { return }
+        guard carPlayMetrics.indices.contains(index), !TelemetryMetric.notInLiveActivity.contains(metric) else { return }
         if let other = carPlayMetrics.firstIndex(of: metric) {
             carPlayMetrics.swapAt(index, other)
         } else {
@@ -831,7 +936,7 @@ struct DashboardConfig: Codable, Hashable, Sendable {
     /// Bereinigt eine Auswahl: keine Doppelten, 2 bis 4 Einträge.
     static func normalizedCarPlayMetrics(_ metrics: [TelemetryMetric]) -> [TelemetryMetric] {
         var result: [TelemetryMetric] = []
-        for metric in metrics where !result.contains(metric) && !TelemetryMetric.addedInPhase6.contains(metric) {
+        for metric in metrics where !result.contains(metric) && !TelemetryMetric.notInLiveActivity.contains(metric) {
             result.append(metric)
         }
         for metric in TelemetryMetric.allCases

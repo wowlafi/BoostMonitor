@@ -234,7 +234,7 @@ private struct EngineSimulation {
         let transmissionTemperature = Self.ambientTemperature
             + (oilTemperature - Self.ambientTemperature) * 0.88 + Self.noise(0.2)
 
-        return CarTelemetryData(
+        var data = CarTelemetryData(
             timestamp: Date(),
             boostPressure: boost + Self.noise(0.015),
             oilPressure: (oilPressure + Self.noise(0.05)) * oilPressureFault,
@@ -262,6 +262,27 @@ private struct EngineSimulation {
             demandTorque: load * 100,
             actualTorque: min(max(load * 96 + Self.noise(1.5), -10), 120)
         )
+        addExhaustValues(to: &data)
+        return data
+    }
+
+    /// Partikelfilter im Zeitraffer: 100 s beladen, danach 20 s Regeneration.
+    private func addExhaustValues(to data: inout CarTelemetryData) {
+        let cycle = elapsed.truncatingRemainder(dividingBy: 120)
+        let isRegenerating = cycle >= 100
+        let fill = isRegenerating ? (120 - cycle) / 20 : cycle / 100
+        let sinceRegeneration = isRegenerating ? 0 : cycle
+        let exhaust = 180 + load * 520
+
+        data.dpfSootMass = 4 + fill * 20
+        data.dpfLoadPercent = 15 + fill * 70
+        data.dpfDiffPressure = max(5 + load * 120 + fill * 30 + Self.noise(1), 0)
+        data.dpfTemperature = (isRegenerating ? 610 : 160 + load * 260) + Self.noise(3)
+        data.dpfRegenDistance = (sinceRegeneration * 4).rounded(.down)
+        data.dpfRegenTime = (sinceRegeneration * 3).rounded(.down)
+        data.dpfRegenActive = isRegenerating ? 1 : 0
+        data.exhaustGasTemperature1 = exhaust + Self.noise(4)
+        data.exhaustGasTemperature2 = exhaust - 12 + Self.noise(4)
     }
 
     private static func approach(

@@ -25,6 +25,8 @@ final class ExtraSensorScanner {
     private(set) var outcome = Outcome.none
     private(set) var hits: [ExtraSensorHit] = []
     private(set) var checked = 0
+    /// Ersatz-Vorlagen, die der Schnellscan nach einem Treffer ausgelassen hat.
+    private(set) var skipped = 0
     private(set) var total = 0
     /// Angehakte Treffer, je Messwert höchstens einer.
     private(set) var selection: Set<String> = []
@@ -34,16 +36,18 @@ final class ExtraSensorScanner {
         hits.filter { selection.contains($0.id) }.map(\.template)
     }
 
-    func start(manager: TelemetryManager, brand: VehicleBrandGroup) {
+    /// `checksAll`: jede Vorlage prüfen, auch wenn der Messwert schon gefunden ist.
+    func start(manager: TelemetryManager, brand: VehicleBrandGroup, checksAll: Bool) {
         guard !isRunning else { return }
         isRunning = true
         outcome = .none
         hits = []
         selection = []
         checked = 0
+        skipped = 0
         total = 0
         task = Task { [weak self] in
-            await self?.run(manager: manager, brand: brand)
+            await self?.run(manager: manager, brand: brand, checksAll: checksAll)
             self?.isRunning = false
         }
     }
@@ -75,26 +79,35 @@ final class ExtraSensorScanner {
         }
     }
 
-    private func run(manager: TelemetryManager, brand: VehicleBrandGroup) async {
+    /// Der Schnellscan überspringt Vorlagen, deren Messwert schon einen Treffer hat.
+    private func isRedundant(_ template: ExtraPIDTemplate, checksAll: Bool) -> Bool {
+        !checksAll && hits.contains { $0.template.targetMetric == template.targetMetric }
+    }
+
+    private func run(manager: TelemetryManager, brand: VehicleBrandGroup, checksAll: Bool) async {
         if manager.dataSourceMode == .simulation {
-            await runSimulation(brand: brand)
+            await runSimulation(brand: brand, checksAll: checksAll)
             return
         }
         guard await manager.beginExtraScan() else {
             if !Task.isCancelled { outcome = .notReady }
             return
         }
-        // Gilt für jeden Ausgang: Header zurücksetzen und Live-Polling fortsetzen.
+        // Gilt für jeden Ausgang: Header und Antwortfrist zurücksetzen und Live-Polling fortsetzen.
         defer { manager.endExtraScan() }
         guard !Task.isCancelled else { return }
 
         let allowsHeaders = await manager.supportsElevenBitHeaders()
         // Was das Auto schon als Standardwert meldet, muss nicht gesucht werden.
         let reportsOilTemp = manager.supportedMetrics?.contains(.oilTemp) == true
-        let templates = PIDTemplateCatalog.templates(for: brand).filter { template in
+        let reported = await manager.reportedStandardPIDs()
+        let candidates = PIDTemplateCatalog.templates(for: brand).filter { template in
             if template.canHeader != nil { return allowsHeaders }
+            // Laut Bitmaske nicht vorhanden: nur im vollen Lauf trotzdem probieren.
+            if !checksAll, let pid = template.requiredSupportedPID, !reported.contains(pid) { return false }
             return !(template.command == "015C" && reportsOilTemp)
         }
+        let templates = PIDTemplateCatalog.groupedByHeader(candidates)
         total = templates.count
 
         var ambientBar = manager.profile.ambientPressureFallbackBar
@@ -104,13 +117,24 @@ final class ExtraSensorScanner {
             ambientBar = kPa / 100
         }
 
+        // Vorlagen für mehrere Sensoren derselben Antwort brauchen nur eine Abfrage.
+        var answers: [[String?]: [[UInt8]]] = [:]
         for template in templates {
             guard !Task.isCancelled else { return }
-            let payloads = await manager.probeExtra(
-                command: template.command,
-                canHeader: template.canHeader,
-                responseHeader: template.responseHeader
-            )
+            if isRedundant(template, checksAll: checksAll) {
+                skipped += 1
+                continue
+            }
+            let key = [template.command, template.canHeader, template.responseHeader]
+            var payloads = answers[key]
+            if payloads == nil {
+                payloads = await manager.probeExtra(
+                    command: template.command,
+                    canHeader: template.canHeader,
+                    responseHeader: template.responseHeader
+                )
+                answers[key] = payloads ?? []
+            }
             guard !Task.isCancelled else { return }
             guard manager.adapterState.phase == .live else {
                 outcome = .interrupted
@@ -124,12 +148,16 @@ final class ExtraSensorScanner {
         outcome = .finished
     }
 
-    /// Zwei Beispieltreffer mit reinen Standard-Abfragen.
-    private func runSimulation(brand: VehicleBrandGroup) async {
-        let templates = PIDTemplateCatalog.templates(for: brand)
-        let demo = ["std-oil-temp": 74.0, "std-boost": 0.02]
+    /// Beispieltreffer mit reinen Standard-Abfragen.
+    private func runSimulation(brand: VehicleBrandGroup, checksAll: Bool) async {
+        let templates = PIDTemplateCatalog.groupedByHeader(PIDTemplateCatalog.templates(for: brand))
+        let demo = ["std-oil-temp": 74.0, "std-boost": 0.02, "std-egt1-s1": 412]
         total = templates.count
         for template in templates {
+            if isRedundant(template, checksAll: checksAll) {
+                skipped += 1
+                continue
+            }
             do {
                 try await Task.sleep(for: .milliseconds(350))
             } catch {
