@@ -85,6 +85,14 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
     var exhaustGasTemperature1: Double? = nil
     /// Abgastemperatur Bank 2 in °C.
     var exhaustGasTemperature2: Double? = nil
+    /// Ist-Lambda Bank 1.
+    var lambdaActual1: Double? = nil
+    /// Ist-Lambda Bank 2.
+    var lambdaActual2: Double? = nil
+    /// Zündrücknahme der Klopfregelung in Grad.
+    var knockRetard: Double? = nil
+    /// Zündaussetzer-Zähler.
+    var misfireCount: Double? = nil
     /// Letzter `010D`-Messpunkt für den Beschleunigungs-Timer.
     var speedSample: SpeedSample? = nil
 
@@ -126,6 +134,10 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .dpfRegenActive: return dpfRegenActive
             case .exhaustGasTemp1: return exhaustGasTemperature1
             case .exhaustGasTemp2: return exhaustGasTemperature2
+            case .lambdaActual1: return lambdaActual1
+            case .lambdaActual2: return lambdaActual2
+            case .knockRetard: return knockRetard
+            case .misfireCount: return misfireCount
             }
         }
         set {
@@ -165,6 +177,10 @@ struct CarTelemetryData: Codable, Hashable, Sendable {
             case .dpfRegenActive: dpfRegenActive = newValue
             case .exhaustGasTemp1: exhaustGasTemperature1 = newValue
             case .exhaustGasTemp2: exhaustGasTemperature2 = newValue
+            case .lambdaActual1: lambdaActual1 = newValue
+            case .lambdaActual2: lambdaActual2 = newValue
+            case .knockRetard: knockRetard = newValue
+            case .misfireCount: misfireCount = newValue
             }
         }
     }

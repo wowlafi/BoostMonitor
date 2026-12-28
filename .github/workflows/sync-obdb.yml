@@ -1,0 +1,75 @@
+name: Sync OBDb
+
+on:
+  workflow_dispatch:
+    inputs:
+      brands:
+        description: "Marken, durch Komma getrennt (z. B. zusätzlich Ford,Opel,Volvo,Hyundai,Kia)"
+        required: true
+        default: "Audi,BMW,Mercedes-Benz,Volkswagen,Skoda,Seat,Porsche,MINI"
+
+permissions:
+  contents: write
+  pull-requests: write
+  # Startet den iOS-Build auf dem neuen Branch.
+  actions: write
+
+concurrency:
+  group: sync-obdb
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: OBDb abgleichen
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BRANCH: obdb-sync
+
+    steps:
+      - name: Repository auschecken
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Vorlagen laden und filtern
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BRANDS: ${{ inputs.brands }}
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/sync_obdb.py
+          python3 scripts/sync_obdb.py --brands "$BRANDS"
+          cat BoostMonitor/Resources/OBDb/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Pull Request öffnen oder aktualisieren
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add BoostMonitor/Resources/OBDb
+          if git diff --cached --quiet; then
+            echo "Keine Änderungen gegenüber main." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git commit -m "OBDb-Vorlagen aktualisiert"
+          # Der Branch gehört nur diesem Workflow und wird jedes Mal neu aufgebaut.
+          git push --force origin "$BRANCH"
+
+          open_pr="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" --body-file BoostMonitor/Resources/OBDb/report.md
+            echo "Pull Request #$open_pr aktualisiert." | tee -a "$GITHUB_STEP_SUMMARY"
+          elif ! gh pr create --base main --head "$BRANCH" \
+              --title "OBDb-Vorlagen aktualisieren" \
+              --body-file BoostMonitor/Resources/OBDb/report.md; then
+            link="https://github.com/${GITHUB_REPOSITORY}/compare/main...${BRANCH}?expand=1"
+            echo "::error::Pull Request konnte nicht angelegt werden. In Settings > Actions > General 'Allow GitHub Actions to create and approve pull requests' einschalten oder ihn hier selbst öffnen: $link"
+            exit 1
+          fi
+
+          # Ein vom Workflow geöffneter Pull Request startet den Build nicht von selbst.
+          gh workflow run ios-build.yml --ref "$BRANCH" || echo "::warning::iOS-Build bitte von Hand starten."

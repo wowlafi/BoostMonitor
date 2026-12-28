@@ -13,7 +13,7 @@ enum SensorAvailability {
     /// Werden nie von selbst abgefragt, sondern nur über eine Sonder-PID. Die Abgaswerte
     /// legt der Extra-Scanner an.
     static let withoutStandardPID: Set<TelemetryMetric> = TelemetryMetric.exhaustSensors
-        .union([.oilPressure, .transmissionTemp])
+        .union([.oilPressure, .transmissionTemp, .knockRetard, .misfireCount])
 
     /// `supported` ist `nil`, solange noch kein Auto erkannt wurde.
     static func state(

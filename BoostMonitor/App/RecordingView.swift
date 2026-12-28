@@ -4,6 +4,9 @@ import SwiftUI
 struct RecordingView: View {
     @Environment(TelemetryManager.self) private var manager
     @AppStorage(CSVDialect.storageKey) private var dialect = CSVDialect.german
+    @AppStorage(RecordingScope.storageKey) private var scope = RecordingScope.all
+    @AppStorage(RecordingScope.selectionKey) private var selectionText = RecordingScope.defaultSelection
+    @State private var isScopeOpen = false
     @State private var viewedFile: CSVLogFile?
 
     private var logger: CSVDataLogger { manager.logger }
@@ -12,6 +15,7 @@ struct RecordingView: View {
     var body: some View {
         Form {
             controlSection
+            scopeSection
             fileSection
         }
         .dashFont(16)
@@ -57,6 +61,77 @@ struct RecordingView: View {
             Text(tr(.recordingFooter))
         }
         .listRowBackground(Theme.Colors.card)
+    }
+
+    private var selectableMetrics: [TelemetryMetric] {
+        let columns = CSVLogFormat.allMetrics
+        return TelemetryMetric.allCases.filter { columns.contains($0) }
+    }
+
+    /// Während einer Aufnahme gesperrt, die Spalten der Datei stehen dann fest.
+    private var scopeSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $isScopeOpen) {
+                Picker(tr(.recordingScope), selection: $scope) {
+                    ForEach(RecordingScope.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(logger.isRecording)
+                if scope == .custom {
+                    customSelection
+                }
+            } label: {
+                LabeledContent(tr(.recordingScope), value: scope.title)
+            }
+        } footer: {
+            Text(logger.isRecording ? tr(.scopeLocked) : tr(.scopeFooter))
+        }
+        .listRowBackground(Theme.Colors.card)
+    }
+
+    @ViewBuilder
+    private var customSelection: some View {
+        let selection = RecordingScope.decode(selectionText)
+        HStack(spacing: 24) {
+            Button(tr(.scopeSelectAll)) {
+                selectionText = RecordingScope.encode(Set(selectableMetrics))
+            }
+            Button(tr(.scopeSelectNone)) {
+                selectionText = ""
+            }
+            Spacer()
+            Text("\(selection.count) / \(selectableMetrics.count)")
+                .monospacedDigit()
+                .foregroundStyle(Theme.Colors.textSecondary)
+        }
+        // Ohne eigenen Stil würde die ganze Zeile beide Knöpfe auslösen.
+        .buttonStyle(.borderless)
+        .disabled(logger.isRecording)
+
+        ForEach(selectableMetrics) { metric in
+            let isSelected = selection.contains(metric)
+            Button {
+                var updated = selection
+                if isSelected {
+                    updated.remove(metric)
+                } else {
+                    updated.insert(metric)
+                }
+                selectionText = RecordingScope.encode(updated)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(isSelected ? accent : Theme.Colors.textInactive)
+                    Text(metric.title)
+                        .foregroundStyle(Theme.Colors.textPrimary)
+                }
+            }
+            .disabled(logger.isRecording)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
     }
 
     private var fileSection: some View {

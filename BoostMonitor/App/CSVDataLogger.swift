@@ -33,6 +33,60 @@ enum CSVDialect: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Aufnahme-Umfang
+
+/// Welche Messwert-Spalten eine neue Aufzeichnung bekommt.
+enum RecordingScope: String, CaseIterable, Identifiable, Sendable {
+    case all
+    case visible
+    case custom
+
+    static let storageKey = "csvRecordingScope"
+    /// Die eigene Auswahl als Liste der Namen, durch Komma getrennt.
+    static let selectionKey = "csvRecordingSelection"
+    /// Startauswahl, solange noch nichts gewählt wurde.
+    static let defaultSelection = encode([.rpm, .boost, .lambdaActual1, .timingAdvance, .oilTemp])
+
+    static var stored: RecordingScope {
+        UserDefaults.standard.string(forKey: storageKey).flatMap(RecordingScope.init(rawValue:)) ?? .all
+    }
+
+    static var storedSelection: Set<TelemetryMetric> {
+        decode(UserDefaults.standard.string(forKey: selectionKey) ?? defaultSelection)
+    }
+
+    static func encode(_ metrics: Set<TelemetryMetric>) -> String {
+        metrics.map(\.rawValue).sorted().joined(separator: ",")
+    }
+
+    /// Unbekannte Namen werden übergangen.
+    static func decode(_ text: String) -> Set<TelemetryMetric> {
+        Set(text.split(separator: ",").compactMap { TelemetryMetric(rawValue: String($0)) })
+    }
+
+    /// `nil` = keine Einschränkung. Eine leere Auswahl zählt ebenfalls als "alle",
+    /// damit nie eine Datei ohne Messwerte entsteht.
+    static func restriction(visible: Set<TelemetryMetric>) -> Set<TelemetryMetric>? {
+        let chosen: Set<TelemetryMetric>
+        switch stored {
+        case .all: return nil
+        case .visible: chosen = visible
+        case .custom: chosen = storedSelection
+        }
+        return chosen.isEmpty ? nil : chosen
+    }
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return tr(.scopeAll)
+        case .visible: return tr(.scopeVisible)
+        case .custom: return tr(.scopeCustom)
+        }
+    }
+}
+
 /// Aufbau der Log-Dateien.
 enum CSVLogFormat {
     private static let columns: [(header: String, metric: TelemetryMetric, digits: Int)] = [
@@ -69,7 +123,11 @@ enum CSVLogFormat {
         ("dpf_regen_time_min", .dpfRegenTime, 0),
         ("dpf_regen_active", .dpfRegenActive, 0),
         ("egt_b1_C", .exhaustGasTemp1, 1),
-        ("egt_b2_C", .exhaustGasTemp2, 1)
+        ("egt_b2_C", .exhaustGasTemp2, 1),
+        ("lambda_b1", .lambdaActual1, 3),
+        ("lambda_b2", .lambdaActual2, 3),
+        ("knock_retard_deg", .knockRetard, 1),
+        ("misfire_count", .misfireCount, 0)
     ]
 
     /// Lesbarer Name zu einer Spaltenüberschrift, unbekannte bleiben wie sie sind.
@@ -216,6 +274,8 @@ final class CSVDataLogger {
     var errorMessage: String? { errorNotice?.text }
 
     @ObservationIgnored private var writer: CSVFileWriter?
+    /// Gewählter Umfang der laufenden Datei, `nil` = alle verfügbaren Werte.
+    @ObservationIgnored private(set) var restriction: Set<TelemetryMetric>?
     /// Spalten der laufenden Datei, `nil` bis zur ersten Zeile.
     @ObservationIgnored private var columns: Set<TelemetryMetric>?
     @ObservationIgnored private var writtenRows = 0
@@ -239,8 +299,10 @@ final class CSVDataLogger {
 
     // MARK: Aufzeichnen
 
-    func start() {
+    /// `restriction` legt die Messwert-Spalten für die ganze Datei fest.
+    func start(restriction: Set<TelemetryMetric>? = nil) {
         guard !isRecording else { return }
+        self.restriction = restriction
         errorNotice = nil
         dialect = CSVDialect.stored
         let now = Date()
@@ -283,9 +345,14 @@ final class CSVDataLogger {
         if let columns {
             metrics = columns
         } else {
-            metrics = expected()
-                .union(CSVLogFormat.allMetrics.filter { data[$0] != nil })
-                .intersection(CSVLogFormat.allMetrics)
+            if let restriction {
+                // Genau die gewählten Spalten, fehlende Werte bleiben leer.
+                metrics = restriction.intersection(CSVLogFormat.allMetrics)
+            } else {
+                metrics = expected()
+                    .union(CSVLogFormat.allMetrics.filter { data[$0] != nil })
+                    .intersection(CSVLogFormat.allMetrics)
+            }
             columns = metrics
             buffer += CSVLogFormat.header(dialect, metrics: metrics) + "\r\n"
         }

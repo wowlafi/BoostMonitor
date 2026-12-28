@@ -263,6 +263,12 @@ private struct EngineSimulation {
             actualTorque: min(max(load * 96 + Self.noise(1.5), -10), 120)
         )
         addExhaustValues(to: &data)
+        // Benziner-Werte, unter Volllast leicht angefettet.
+        let lambda = 1 - max(load - 0.6, 0) * 0.45
+        data.lambdaActual1 = lambda + Self.noise(0.008)
+        data.lambdaActual2 = lambda + Self.noise(0.008)
+        data.knockRetard = load > 0.8 ? max(1.5 + Self.noise(1.5), 0) : 0
+        data.misfireCount = (elapsed / 90).rounded(.down)
         return data
     }
 

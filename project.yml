@@ -29,6 +29,10 @@ targets:
       # Enthält auch Assets.xcassets, XcodeGen bindet den Katalog als Ressource ein.
       - path: BoostMonitor/App
       - path: BoostMonitor/Shared
+      # OBDb-Vorlagen als Ordner, landet als "OBDb" im App-Bundle.
+      - path: BoostMonitor/Resources/OBDb
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: BoostMonitorWidget
         embed: true

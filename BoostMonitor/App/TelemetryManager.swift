@@ -902,10 +902,15 @@ final class TelemetryManager {
         }
         // Während einer Aufzeichnung werden auch die Zusatz-Sensoren mitgeschrieben.
         if logger.isRecording {
-            needed.formUnion(TelemetryMetric.bonusSensors)
-            needed.formUnion(TelemetryMetric.addedInPhase6)
-            needed.formUnion(active.activeCustomPIDs.map(\.targetMetric))
-            if !active.gearRatios.isEmpty { needed.insert(.gear) }
+            if let restriction = logger.restriction {
+                needed.formUnion(restriction)
+            } else {
+                needed.formUnion(TelemetryMetric.bonusSensors)
+                needed.formUnion(TelemetryMetric.addedInPhase6)
+                needed.formUnion([.lambdaActual1, .lambdaActual2])
+                needed.formUnion(active.activeCustomPIDs.map(\.targetMetric))
+                if !active.gearRatios.isEmpty { needed.insert(.gear) }
+            }
         }
         if needed.contains(.gear) || isCalibratingGears {
             needed.formUnion([.rpm, .speed])
@@ -940,7 +945,7 @@ final class TelemetryManager {
             logger.stop()
             Haptics.play(.stop)
         } else {
-            logger.start()
+            logger.start(restriction: RecordingScope.restriction(visible: Set(cockpitConfig.visibleMetrics)))
             if logger.isRecording { Haptics.play(.start) }
         }
         updatePolling()
@@ -962,8 +967,18 @@ final class TelemetryManager {
         return await obd2Source.beginExtraScan()
     }
 
-    func probeExtra(command: String, canHeader: String? = nil, responseHeader: String? = nil) async -> [[UInt8]]? {
-        await obd2Source.probeExtra(command: command, canHeader: canHeader, responseHeader: responseHeader)
+    func probeExtra(
+        command: String,
+        canHeader: String? = nil,
+        responseHeader: String? = nil,
+        extendedAddress: String? = nil
+    ) async -> [[UInt8]]? {
+        await obd2Source.probeExtra(
+            command: command,
+            canHeader: canHeader,
+            responseHeader: responseHeader,
+            extendedAddress: extendedAddress
+        )
     }
 
     func endExtraScan() {
@@ -989,6 +1004,7 @@ final class TelemetryManager {
                 $0.targetMetric == definition.targetMetric
                     && $0.normalizedCommand == definition.normalizedCommand
                     && $0.normalizedCANHeader == definition.normalizedCANHeader
+                    && $0.normalizedExtendedAddress == definition.normalizedExtendedAddress
             }) {
                 definition.id = updated.customPIDs.remove(at: index).id
             }

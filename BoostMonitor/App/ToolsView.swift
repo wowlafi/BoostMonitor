@@ -87,7 +87,8 @@ private struct SessionRangeSection: View {
 
     private static let metrics: [TelemetryMetric] = [
         .voltage, .boost, .coolantTemp, .oilTemp, .oilPressure, .transmissionTemp, .intakeTemp, .rpm,
-        .dpfTemp, .dpfDiffPressure, .exhaustGasTemp1, .exhaustGasTemp2
+        .dpfTemp, .dpfDiffPressure, .exhaustGasTemp1, .exhaustGasTemp2,
+        .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount
     ]
 
     var body: some View {

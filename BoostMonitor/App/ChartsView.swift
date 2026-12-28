@@ -110,7 +110,8 @@ struct ChartsView: View {
              .timingAdvance, .ambientTemp, .shortFuelTrim, .longFuelTrim, .runTime, .fuelLevel,
              .catalystTemp, .moduleVoltage, .commandedLambda, .fuelRate, .demandTorque,
              .actualTorque, .dpfSootMass, .dpfLoadPercent, .dpfDiffPressure, .dpfTemp, .dpfRegenDistance,
-             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2:
+             .dpfRegenTime, .dpfRegenActive, .exhaustGasTemp1, .exhaustGasTemp2,
+             .lambdaActual1, .lambdaActual2, .knockRetard, .misfireCount:
             return nil
         }
     }
